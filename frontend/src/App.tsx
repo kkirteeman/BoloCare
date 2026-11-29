@@ -866,9 +866,9 @@ function workspaceVisit(
 function workspacePageVisibility(role: Role, tab: string, voicePanelOpen: boolean) {
   const showVoice = role === "Pharmacy" || voicePanelOpen;
   if (role === "Reception" && tab === workspaceHome.Reception) {
-    return { pageTitle: "Reception", isAppointments: true, dictateLabel: "Dictate booking", showVoice };
+    return { pageTitle: "Reception", isAppointments: true, showVoice: true };
   }
-  return { pageTitle: tab, isAppointments: false, dictateLabel: "Dictate", showVoice };
+  return { pageTitle: tab, isAppointments: false, showVoice };
 }
 
 function focusVisitSection(section: HTMLElement | null) {
@@ -2083,7 +2083,7 @@ export default function App() {
   }
 
   const clinicDate = getClinicDate();
-  const { pageTitle, isAppointments, dictateLabel, showVoice } = workspacePageVisibility(role, tab, voicePanelOpen);
+  const { pageTitle, isAppointments, showVoice } = workspacePageVisibility(role, tab, voicePanelOpen);
   const receptionRows = receptionRowsForTab(tab, receptionAppointments, historyPatient);
   const filteredPatients = filterPatientRows(isReception ? receptionRows : doctorQueue, search, false, filter, isReception);
   const filteredMeds = store.medicines.filter((medicine) =>
@@ -2125,7 +2125,6 @@ export default function App() {
   const commandToggle = (
     <CommandBoxToggle
       {...{ voice, bookingSaving, voicePanelOpen, setVoicePanelOpen }}
-      label={dictateLabel}
     />
   );
 
@@ -2147,11 +2146,9 @@ export default function App() {
           switchRole={switchRole}
         />
         <main aria-labelledby="workspace-title">
-          <WorkspaceHeading
-            pageHeading={pageHeading}
-            pageTitle={pageTitle}
-            commandToggle={isReception ? commandToggle : null}
-          />
+          <div className="page-heading">
+            <h1 id="workspace-title" ref={pageHeading} tabIndex={-1}>{pageTitle}</h1>
+          </div>
           <WorkspaceLoadError
             receptionError={receptionError}
             reloadReceptionData={reloadReceptionData}
@@ -3006,33 +3003,9 @@ function WorkspaceTopbar({
   );
 }
 
-function WorkspaceHeading({
-  pageHeading,
-  pageTitle,
-  commandToggle,
-}: {
-  pageHeading: React.RefObject<HTMLHeadingElement | null>;
-  pageTitle: string;
-  commandToggle: React.ReactNode;
-}) {
-  return (
-    <div className="page-heading">
-      <h1 id="workspace-title" ref={pageHeading} tabIndex={-1}>
-        {pageTitle}
-      </h1>
-      {commandToggle && (
-        <div className="page-heading-actions">
-          {commandToggle}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function CommandBoxToggle({
-  voice, bookingSaving, voicePanelOpen, setVoicePanelOpen, label,
+  voice, bookingSaving, voicePanelOpen, setVoicePanelOpen,
 }: {
-  label: string;
   voice: VoiceState;
   bookingSaving: boolean;
   voicePanelOpen: boolean;
@@ -3048,7 +3021,7 @@ function CommandBoxToggle({
       onClick={() => setVoicePanelOpen((open) => !open)}
     >
       <Icon name="mic" size={16} />
-      {voicePanelOpen ? "Hide dictation" : label}
+      {voicePanelOpen ? "Hide dictation" : "Dictate"}
     </button>
   );
 }
