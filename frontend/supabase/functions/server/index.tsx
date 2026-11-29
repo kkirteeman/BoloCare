@@ -1,7 +1,7 @@
 import { Hono } from "npm:hono";
 import { cors } from "npm:hono/cors";
 import { logger } from "npm:hono/logger";
-import * as kv from "./kv_store.tsx";
+import * as kv from "./workspace-store.ts";
 const app = new Hono();
 
 // Enable logger
@@ -35,18 +35,18 @@ app.get("/make-server-8647abe8/workspace/:id", async (c) => {
     return c.json({ error: "Unable to load workspace" }, 500);
   }
 });
+function isDemoStore(store: Record<string, unknown> | null | undefined) {
+  const collections = ["patients", "medicines", "prescriptions", "supplies"];
+  return Boolean(store) &&
+    collections.every((key) => Array.isArray(store?.[key])) &&
+    JSON.stringify(store).length <= 100000;
+}
+
 app.put("/make-server-8647abe8/workspace/:id", async (c) => {
   if (!workspacePattern.test(c.req.param("id"))) return c.json({ error: "Invalid workspace" }, 400);
   try {
     const { store } = await c.req.json();
-    if (
-      !store ||
-      !Array.isArray(store.patients) ||
-      !Array.isArray(store.medicines) ||
-      !Array.isArray(store.prescriptions) ||
-      !Array.isArray(store.supplies) ||
-      JSON.stringify(store).length > 100000
-    ) {
+    if (!isDemoStore(store)) {
       return c.json({ error: "Invalid demo records" }, 400);
     }
     await kv.set(`bolocare:${c.req.param("id")}`, store);

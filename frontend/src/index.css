@@ -1,15 +1,27 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Manrope:wght@400;500;600;650;700;750;800&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..600&display=swap");
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "DM Sans", sans-serif;
+  --font-sans: "Geist", system-ui, sans-serif;
+}
+@theme inline {
+  --color-background: var(--surface);
+  --color-foreground: var(--foreground);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-muted: var(--canvas);
+  --color-muted-foreground: var(--muted);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
 }
 @layer base {
   body {
-    font-family: "DM Sans", sans-serif;
-    color: #253b39;
-    background: #f7f9f8;
-    font-size: 13px;
+    font-family: var(--font-sans);
+    color: var(--foreground);
+    background: var(--canvas);
+    font-size: 16px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }
   button,
@@ -31,69 +43,53 @@
   }
   button:focus-visible,
   a:focus-visible {
-    outline: 3px solid #75c5b6;
-    outline-offset: 3px;
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   input:focus,
   textarea:focus,
   select:focus {
     outline: none;
-    border-color: #279a87;
-    box-shadow: 0 0 0 3px #14927d12;
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px var(--focus-shadow);
   }
   h1,
   h2,
   h3,
   h4 {
-    font-family: "Manrope", sans-serif;
+    font-family: inherit;
   }
 }
 :root {
-  --teal: #087e6f;
-  --dark-teal: #076b60;
-  --muted: #82908e;
-  --border: #e8edeb;
+  --surface: oklch(1 0 0);
+  --canvas: oklch(0.97 0 0);
+  --surface-subtle: oklch(0.985 0 0);
+  --foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-hover: oklch(0.29 0 0);
+  --muted: oklch(0.48 0 0);
+  --border: oklch(0.91 0 0);
+  --ring: oklch(0.53 0 0);
+  --focus-shadow: oklch(0.53 0 0 / 12%);
+  --radius: 0.625rem;
+  --font-mono: "Geist Mono", ui-monospace, Consolas, monospace;
+  --header-height: 50px;
 }
 .app-shell {
   display: flex;
   min-height: 100vh;
 }
-.sidebar {
-  width: 222px;
-  position: fixed;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  background: #fff;
-  border-right: 1px solid var(--border);
-  padding: 32px 16px 0;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-}
 .brand {
   display: flex;
   align-items: center;
   gap: 9px;
+  min-height: 50px;
+  flex-shrink: 0;
+  color: var(--foreground);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
   text-decoration: none;
-  color: #163e38;
-  padding: 0 12px;
-  font-family: "Manrope", sans-serif;
-  font-size: 25px;
-  font-weight: 800;
-  letter-spacing: -1.1px;
-}
-.brand-care {
-  color: #198f7a;
-}
-.brand small {
-  display: block;
-  color: #8b9995;
-  font-family: "DM Sans", sans-serif;
-  font-size: 7px;
-  letter-spacing: 2px;
-  font-weight: 600;
-  margin-top: 2px;
 }
 .brand-mark {
   display: block;
@@ -102,147 +98,11 @@
   flex: 0 0 auto;
   object-fit: contain;
 }
-.workspace-label {
-  font-size: 9px;
-  color: #9aa5a1;
-  letter-spacing: 1.7px;
-  margin: 46px 13px 12px;
-  font-weight: 600;
-}
-.clinic-switch {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 11px 9px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-.clinic-switch small {
-  display: block;
-  font-weight: 400;
-  color: #8b9691;
-  font-size: 9px;
-  margin-top: 4px;
-}
-.clinic-switch > svg {
-  margin-left: auto;
-  color: #8b9995;
-}
-.clinic-icon {
-  color: #178b75;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #edf7f2;
-  width: 29px;
-  height: 31px;
-  border-radius: 6px;
-}
 nav {
-  margin-top: 28px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-}
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 12px 13px;
-  border-radius: 7px;
-  width: 100%;
-  text-align: left;
-  color: #75817d;
-  font-size: 12px;
-  font-weight: 500;
-}
-.nav-item:hover {
-  background: #f5f8f6;
-}
-.nav-item.active {
-  color: #087b69;
-  background: #eaf5ef;
-  font-weight: 600;
-}
-.nav-item em {
-  font-style: normal;
-  font-size: 10px;
-  margin-left: auto;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: #f0f3f1;
-  color: #798b83;
-}
-.nav-item.active em {
-  background: #d9eee4;
-}
-.sidebar-bottom {
-  margin-top: auto;
-  padding-top: 70px;
-}
-.voice-tip {
-  border: 1px solid #e2eee5;
-  border-radius: 10px;
-  padding: 15px 12px;
-  background: linear-gradient(135deg, #f4f9f3, #f9fbf8);
-}
-.tip-icon {
-  color: #398b67;
-  display: block;
-  margin-bottom: 12px;
-}
-.voice-tip h4 {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: -0.1px;
-}
-.voice-tip p {
-  font-size: 10px;
-  line-height: 1.8;
-  color: #8a9790;
-  margin-top: 6px;
-}
-.voice-tip button {
-  color: #338267;
-  font-size: 9px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 12px;
-}
-.help-link {
-  margin: 24px 8px 25px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 10.5px;
-  color: #7c8b85;
-}
-.help-link svg:last-child {
-  margin-left: 3px;
-}
-.sidebar-user {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  border-top: 1px solid var(--border);
-  padding: 18px 0 20px;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-.sidebar-user small {
-  display: block;
-  color: #939d99;
-  font-size: 9px;
-  margin-top: 4px;
-  font-weight: 400;
-}
-.sidebar-user > .online-dot {
-  margin-left: auto;
-  margin-right: 5px;
+  gap: 3px;
+  margin-top: 22px;
 }
 .avatar {
   width: 42px;
@@ -254,13 +114,13 @@ nav {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 .avatar.small {
   height: 32px;
   width: 32px;
-  font-size: 10px;
+  font-size: 12px;
 }
 .avatar-0 {
   background: #eee7f3;
@@ -279,23 +139,25 @@ nav {
   color: #63927e;
 }
 .main-shell {
-  margin-left: 222px;
   flex: 1;
   min-width: 0;
 }
 .topbar {
-  height: 74px;
-  border-bottom: 1px solid var(--border);
-  background: #ffffffdf;
-  padding: 0 32px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  min-height: var(--header-height);
+  padding: 0 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
 }
 .breadcrumb {
   color: #93a09a;
-  font-size: 11px;
+  font-size: 13px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -320,7 +182,7 @@ nav {
 .workspace-roles button {
   padding: 6px 10px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 650;
   color: #52665e;
 }
@@ -329,176 +191,112 @@ nav {
 }
 .workspace-roles button[aria-pressed="true"] {
   background: #e4f2ec;
-  color: var(--dark-teal);
+  color: var(--foreground);
 }
 .role-selector {
-  border: 1px solid #e5ebe7;
-  border-radius: 6px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: #4b635a;
-  padding: 8px 10px;
-  background: #fff;
-  font-size: 11px;
+  position: relative;
+  font-size: 13px;
 }
 .role-selector select {
+  display: block;
   appearance: none;
-  max-width: 112px;
+  min-height: 32px;
+  width: 100%;
+  padding: 4px 29px 4px 10px;
+  border-radius: inherit;
   background: transparent;
+  color: var(--foreground);
+  font-weight: 550;
 }
-.header-divider {
-  height: 20px;
-  width: 1px;
-  background: #e9eeeb;
+.role-selector:hover {
+  background: var(--surface-subtle);
 }
-.notification-button {
-  position: relative;
-  color: #7c8c83;
-  padding: 3px;
-}
-.notification-button i {
+.role-selector > svg {
   position: absolute;
-  height: 4px;
-  width: 4px;
-  border-radius: 50%;
-  background: #cf9c6f;
-  top: 2px;
-  right: 4px;
-  border: 1px solid #fff;
+  inset-inline-end: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 main {
-  padding: 32px 32px 0;
-  max-width: 1660px;
-  margin: auto;
+  padding: 24px 24px 0;
+  max-width: 80rem;
+  margin-inline: auto;
 }
 .page-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 15px;
-  margin-bottom: 27px;
+  gap: 12px;
+  margin-bottom: 16px;
 }
-.eyebrow {
-  font-size: 8px;
-  letter-spacing: 1.8px;
-  font-weight: 600;
-  color: #81988a;
-  margin-bottom: 9px;
+.page-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.page-heading-actions button[aria-expanded="true"] {
+  border-color: var(--ring);
+  background: var(--surface-subtle);
+}
+.workspace-command {
+  margin-bottom: 16px;
 }
 h1 {
-  font-size: clamp(21px, 2.15vw, 31px);
-  letter-spacing: -1.1px;
-  font-weight: 650;
-  color: #263e35;
-  line-height: 1.4;
-}
-.page-heading p {
-  font-size: 11px;
-  color: #8b9690;
-  margin-top: 7px;
-}
-.date-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 11px;
-  border: 1px solid #e4eae5;
-  border-radius: 6px;
-  color: #7c8c82;
-  background: #fff;
-  font-size: 10px;
-  flex-shrink: 0;
-  margin-top: 20px;
+  color: var(--foreground);
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1.25;
 }
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 15px;
-  margin-bottom: 24px;
+  grid-template-columns: repeat(auto-fit, minmax(116px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
 }
 .stat-card {
-  border: 1px solid #e5ebe6;
-  border-radius: 10px;
-  padding: 17px 18px 15px;
-  background: #fff;
-  box-shadow: 0 2px 3px #253b3902;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  background: var(--surface);
 }
 .stat-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 10.5px;
-  color: #7f8d85;
-}
-.stat-icon {
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-}
-.stat-icon.teal {
-  background: #eaf5ef;
-  color: #288e72;
-}
-.stat-icon.blue {
-  background: #edf3fa;
-  color: #7494b8;
-}
-.stat-icon.purple {
-  background: #f1edfa;
-  color: #a38ac9;
-}
-.stat-icon.orange {
-  background: #fcf1e6;
-  color: #cea16c;
+  font-size: 15px;
+  font-weight: 500;
 }
 .stat-card > strong {
-  font-family: "Manrope", sans-serif;
   display: block;
-  font-size: 30px;
-  font-weight: 650;
+  margin-top: 3px;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 500;
   line-height: 1.3;
-  letter-spacing: -1px;
-  margin-top: 5px;
-  color: #2b4138;
-}
-.stat-card small {
-  font-size: 9px;
-  display: block;
-  margin-top: 10px;
-  color: #9ca59f;
-}
-.stat-card small.positive {
-  color: #6a9e82;
-}
-.stat-card small.positive span {
-  font-size: 12px;
+  letter-spacing: -0.06em;
+  font-variant-numeric: tabular-nums;
 }
 .workspace-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.68fr) minmax(285px, 1fr);
-  gap: 21px;
-  margin-bottom: 25px;
+  grid-template-columns: minmax(0, 2.55fr) minmax(230px, 1fr);
+  gap: 16px;
+  margin-bottom: 16px;
 }
 .card {
-  border: 1px solid #e5ebe6;
-  border-radius: 11px;
-  background: #fff;
-  box-shadow: 0 2px 3px #253b3902;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  min-width: 0;
 }
 .voice-card {
-  border: 1px solid #dce9df;
-  border-radius: 11px;
-  background: radial-gradient(ellipse at 50% 41%, #f3f9f4 0, #fff 64%);
-  padding: 21px 23px 13px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
   min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 .voice-top {
   display: flex;
@@ -522,23 +320,15 @@ h1 {
   justify-content: center;
 }
 .assistant-title h2 {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.3px;
 }
 .dictation-instructions {
   margin-top: 12px;
   color: #526b5c;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.6;
-}
-.dictation-instructions kbd {
-  font: inherit;
-  font-weight: 650;
-  padding: 0 3px;
-  border: 1px solid #dce8de;
-  border-radius: 4px;
-  background: #fff;
 }
 .voice-booking {
   margin-top: 14px;
@@ -547,12 +337,12 @@ h1 {
   border-radius: 8px;
   background: #f1f8f3;
   color: #3f6152;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.55;
 }
 .voice-booking h3 {
   margin-bottom: 4px;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 750;
   color: #24433b;
 }
@@ -573,7 +363,7 @@ h1 {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1.4;
   white-space: nowrap;
   border-radius: 5px;
@@ -593,7 +383,7 @@ h1 {
   background: #f4f6f3;
   color: #8a9b8e;
   border: 1px solid #e9eee7;
-  font-size: 8px;
+  font-size: 12px;
 }
 .badge.amber {
   background: #fff6e7;
@@ -606,38 +396,6 @@ h1 {
 .badge.red {
   background: #fcefeb;
   color: #c37867;
-}
-.suggestion-label {
-  margin-top: 14px;
-  margin-bottom: 8px;
-  color: #6f8475;
-  font-size: 10px;
-  font-weight: 600;
-}
-.prompt-chip {
-  border: 1px solid #e3ece2;
-  color: #8a9d89;
-  background: #f7faf4;
-  border-radius: 6px;
-  padding: 8px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  max-width: 100%;
-  align-self: flex-start;
-  font-size: 9px;
-}
-.prompt-chip span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.prompt-chip > svg {
-  flex-shrink: 0;
-}
-.prompt-chip:hover {
-  background: #edf5e9;
 }
 .voice-input {
   background: #fff;
@@ -653,7 +411,7 @@ h1 {
 .voice-input textarea {
   resize: vertical;
   width: 100%;
-  font-size: 13px;
+  font-size: 15px;
   color: #597566;
   min-height: 68px;
   max-height: 220px;
@@ -679,7 +437,7 @@ h1 {
   border-radius: 5px;
   background: #0d8773;
   color: #fff;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 650;
 }
 .input-actions > button:disabled {
@@ -692,7 +450,7 @@ h1 {
   background: #edf6ee;
   color: #4c7e63;
   padding: 12px;
-  font-size: 11px;
+  font-size: 13px;
   border-radius: 7px;
   margin-top: 13px;
   line-height: 1.7;
@@ -708,11 +466,10 @@ h1 {
 .right-column {
   display: flex;
   flex-direction: column;
-  gap: 17px;
   min-width: 0;
 }
 .quick-actions {
-  padding: 22px 20px 12px;
+  padding: 16px;
   flex: 1;
 }
 .section-heading {
@@ -722,14 +479,14 @@ h1 {
   align-items: center;
 }
 .section-heading h3 {
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: -0.25px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 .section-heading p {
-  font-size: 9px;
-  color: #97a299;
-  margin-top: 6px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 14px;
 }
 .action-list {
   margin-top: 14px;
@@ -767,15 +524,9 @@ h1 {
 }
 .action-list strong {
   display: block;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
   color: #51664f;
-}
-.action-list small {
-  font-size: 9px;
-  color: #a2ac9f;
-  display: block;
-  margin-top: 5px;
 }
 .journey-card {
   border: 1px solid #e1e8db;
@@ -792,14 +543,14 @@ h1 {
   color: #7f9e71;
 }
 .journey-heading h3 {
-  font-size: 10.5px;
+  font-size: 12px;
   letter-spacing: -0.15px;
   font-weight: 650;
   color: #506846;
 }
 .demo-tag {
   margin-left: auto;
-  font-size: 6px;
+  font-size: 12px;
   letter-spacing: 1px;
   border: 1px solid #dbe5d2;
   padding: 3px 4px;
@@ -808,7 +559,7 @@ h1 {
 }
 .journey-card > p {
   color: #9aa78c;
-  font-size: 9px;
+  font-size: 12px;
   margin-top: 7px;
 }
 .journey-steps {
@@ -846,7 +597,7 @@ h1 {
   color: #fff;
 }
 .journey-step > span {
-  font-size: 8px;
+  font-size: 12px;
   color: #97a887;
   margin-top: 6px;
 }
@@ -859,7 +610,7 @@ h1 {
   background: #dce5d2;
   position: absolute;
   top: 14px;
-  left: calc(50% + 16px);
+  left: 50%;
 }
 .journey-step > i.complete {
   background: #7aa685;
@@ -870,7 +621,7 @@ h1 {
   justify-content: center;
   gap: 9px;
   color: #72915c;
-  font-size: 9px;
+  font-size: 12px;
   width: calc(100% + 38px);
   margin: 15px -19px 0;
   border-top: 1px solid #e2e9d9;
@@ -893,7 +644,7 @@ h1 {
   justify-content: center;
   gap: 6px;
   color: #648e70;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 500;
 }
 .text-button:hover {
@@ -902,7 +653,7 @@ h1 {
 .btn {
   padding: 10px 13px;
   border-radius: 6px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -945,7 +696,7 @@ h1 {
 .table-tabs button {
   border-bottom: 2px solid transparent;
   color: #9aab99;
-  font-size: 9px;
+  font-size: 12px;
   padding: 16px 0 14px;
   white-space: nowrap;
 }
@@ -956,7 +707,7 @@ h1 {
 }
 .table-tabs button > span {
   margin-left: 5px;
-  font-size: 7px;
+  font-size: 12px;
   background: #edf3e7;
   padding: 2px 5px;
   border-radius: 3px;
@@ -976,7 +727,7 @@ h1 {
 .search-field input {
   width: 100%;
   outline: none;
-  font-size: 9px;
+  font-size: 12px;
   background: transparent;
   box-shadow: none;
 }
@@ -986,6 +737,17 @@ h1 {
 .table-scroll {
   overflow-x: auto;
 }
+.table-scroll:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.directory-count {
+  color: var(--muted);
+  font-size: 14px;
+}
+.patient-directory .search-field {
+  width: min(100%, 280px);
+}
 table {
   width: 100%;
   border-collapse: collapse;
@@ -993,7 +755,7 @@ table {
   white-space: nowrap;
 }
 th {
-  font-size: 7px;
+  font-size: 12px;
   letter-spacing: 0.9px;
   font-weight: 500;
   color: #a0ac9a;
@@ -1004,7 +766,7 @@ th {
 td {
   padding: 13px 21px;
   border-bottom: 1px solid #eff2eb;
-  font-size: 10px;
+  font-size: 12px;
   color: #7a8f73;
 }
 tbody tr:last-child td {
@@ -1024,11 +786,11 @@ td strong {
 }
 .patient-cell strong {
   display: block;
-  font-size: 10px;
+  font-size: 12px;
 }
 .patient-cell small {
   display: block;
-  font-size: 8px;
+  font-size: 12px;
   color: #a5b09d;
   margin-top: 4px;
 }
@@ -1039,7 +801,7 @@ td strong {
 .patient-cell .avatar {
   width: 30px;
   height: 30px;
-  font-size: 8px;
+  font-size: 12px;
 }
 .doctor-cell {
   display: flex;
@@ -1059,7 +821,7 @@ td strong {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 9px;
+  font-size: 12px;
   color: #8d9e81;
 }
 .session-text svg {
@@ -1067,7 +829,7 @@ td strong {
 }
 .table-subtext {
   display: block;
-  font-size: 8px;
+  font-size: 12px;
   color: #abb5a2;
   margin-top: 4px;
 }
@@ -1091,15 +853,12 @@ td strong {
   align-items: center;
   justify-content: space-between;
   color: #acb69f;
-  font-size: 8px;
+  font-size: 12px;
 }
 .table-footer > span {
   display: flex;
   align-items: center;
   gap: 5px;
-}
-.footer-dot {
-  padding: 0 5px;
 }
 .online-dot {
   width: 5px;
@@ -1109,33 +868,10 @@ td strong {
   display: inline-block;
   flex-shrink: 0;
 }
-.online-dot.offline {
-  background: #c6995f;
-}
 .app-footer {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  color: #a3afa0;
-  font-size: 8px;
-  padding: 23px 0 20px;
-}
-.app-footer > div {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.footer-brand {
-  font-family: "Manrope", sans-serif;
-  font-size: 10px;
-  font-weight: 700;
-  color: #879e7e;
-}
-.sync-indicator {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  justify-content: flex-end;
+  padding: 16px 0 20px;
 }
 .medicine-symbol {
   background: #eff5e9;
@@ -1150,7 +886,7 @@ td strong {
 }
 .muted-text {
   color: #a5b198;
-  font-size: 9px;
+  font-size: 12px;
 }
 .detail-card {
   padding: 23px;
@@ -1165,12 +901,8 @@ td strong {
   margin: 25px 0 15px;
 }
 .editor-header h4 {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
-}
-.editor-header > span {
-  font-size: 10px;
-  color: #97a28f;
 }
 .rx-editor {
   display: grid;
@@ -1181,12 +913,12 @@ td strong {
   border-bottom: 1px solid var(--border);
 }
 .rx-editor label {
-  font-size: 9px;
+  font-size: 12px;
 }
 .rx-editor input,
 .rx-editor select {
   padding: 9px 7px;
-  font-size: 10px;
+  font-size: 12px;
 }
 .rx-editor + .text-button {
   margin-top: 14px;
@@ -1211,7 +943,7 @@ td strong {
   gap: 6px;
   align-items: center;
   color: #8c9e84;
-  font-size: 9px;
+  font-size: 12px;
 }
 .icon-btn {
   width: 29px;
@@ -1233,13 +965,13 @@ td strong {
   text-align: center;
   padding: 40px 20px;
   color: #a2b095;
-  font-size: 11px;
+  font-size: 13px;
 }
 .empty-state > svg {
   margin: 0 auto 14px;
 }
 .empty-state h4 {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   color: #6c865c;
 }
@@ -1277,14 +1009,14 @@ td strong {
   flex: 1;
 }
 .prescription-list strong {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
 }
 .prescription-list small {
   display: block;
   color: #99a68d;
   margin-top: 5px;
-  font-size: 9px;
+  font-size: 12px;
 }
 .prescription-details {
   border: 1px solid #e4ebdc;
@@ -1305,7 +1037,7 @@ td strong {
 }
 .rx-patient-heading p {
   color: #91a084;
-  font-size: 10px;
+  font-size: 12px;
   margin-top: 6px;
 }
 .medicine-detail {
@@ -1320,18 +1052,18 @@ td strong {
   align-items: center;
 }
 .medicine-detail > div > strong {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 .medicine-detail p {
-  font-size: 11px;
+  font-size: 13px;
   color: #8b9c7e;
   margin-top: 9px;
 }
 .medicine-detail > small {
   display: block;
   color: #9aaa8e;
-  font-size: 9px;
+  font-size: 12px;
   margin-top: 8px;
 }
 .substitution-box {
@@ -1343,11 +1075,11 @@ td strong {
 }
 .substitution-box h4 {
   color: #9c8a5b;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
 }
 .substitution-box p {
-  font-size: 10px;
+  font-size: 12px;
   color: #ab9a6e;
 }
 .substitution-box > .btn,
@@ -1356,12 +1088,12 @@ td strong {
 }
 .rx-notes {
   margin: 18px 0;
-  font-size: 11px;
+  font-size: 13px;
   color: #8b9b7e;
 }
 .rx-notes strong {
   color: #6e855e;
-  font-size: 10px;
+  font-size: 12px;
 }
 .rx-notes p {
   margin-top: 6px;
@@ -1385,18 +1117,18 @@ td strong {
   border-radius: 7px;
 }
 .alternative-comparison small {
-  font-size: 8px;
+  font-size: 12px;
   letter-spacing: 1px;
   color: #a0ac92;
 }
 .alternative-comparison h4 {
-  font-size: 14px;
+  font-size: 16px;
   margin-top: 9px;
   font-weight: 600;
   color: #70845f;
 }
 .alternative-comparison p {
-  font-size: 10px;
+  font-size: 12px;
   margin: 7px 0 10px;
   color: #9aa88d;
 }
@@ -1432,9 +1164,6 @@ td strong {
   position: relative;
   box-shadow: 0 20px 80px #0a332d20;
 }
-.modal.wide-modal {
-  width: 700px;
-}
 .modal-close {
   position: absolute;
   right: 17px;
@@ -1451,9 +1180,6 @@ td strong {
   justify-content: center;
   margin-bottom: 21px;
 }
-.modal .eyebrow {
-  margin-top: 6px;
-}
 .modal h2 {
   font-size: 24px;
   font-weight: 650;
@@ -1463,11 +1189,16 @@ td strong {
   padding-right: 10px;
 }
 .modal-intro {
-  font-size: 11px;
+  font-size: 13px;
   color: #8c9e8b;
   line-height: 1.85;
   margin-top: 9px;
-  margin-bottom: 25px;
+  margin-bottom: 16px;
+}
+.booking-content,
+.invoice-preview,
+.modal h2 + .standalone-label {
+  margin-top: 16px;
 }
 .form-grid {
   display: grid;
@@ -1478,7 +1209,7 @@ label {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   color: #6c8668;
 }
@@ -1494,14 +1225,14 @@ label textarea {
   background: #fff;
   border-radius: 6px;
   padding: 11px 12px;
-  font-size: 11px;
+  font-size: 13px;
   color: #58714f;
   font-weight: 400;
 }
 label input::placeholder,
 label textarea::placeholder {
   color: #aab6a1;
-  font-size: 10px;
+  font-size: 12px;
 }
 label input:disabled,
 label select:disabled,
@@ -1522,7 +1253,7 @@ label textarea {
   padding: 0 12px;
   border-right: 1px solid #e1e9dc;
   color: #8a9e7c;
-  font-size: 11px;
+  font-size: 13px;
 }
 .phone-input input {
   border: 0;
@@ -1555,12 +1286,12 @@ label textarea {
   width: 12px;
 }
 .session-options strong {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 500;
 }
 .session-options small {
   display: block;
-  font-size: 9px;
+  font-size: 12px;
   margin-top: 8px;
 }
 .session-options .chosen {
@@ -1577,7 +1308,7 @@ label textarea {
   border-radius: 6px;
   padding: 12px;
   color: #94a080;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.8;
   margin-top: 17px;
 }
@@ -1605,14 +1336,8 @@ label textarea {
   padding-top: 22px;
 }
 .modal-actions .btn {
-  font-size: 10px;
+  font-size: 12px;
   padding: 12px 15px;
-}
-.demo-note {
-  text-align: center;
-  font-size: 8px;
-  margin-top: 17px;
-  color: #abb59f;
 }
 .duplicate-warning {
   display: flex;
@@ -1628,11 +1353,11 @@ label textarea {
   flex-shrink: 0;
 }
 .duplicate-warning strong {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
 }
 .duplicate-warning p {
-  font-size: 10px;
+  font-size: 12px;
   margin: 7px 0;
 }
 .confirmation-summary {
@@ -1645,7 +1370,7 @@ label textarea {
   gap: 20px;
   padding: 13px 0;
   border-bottom: 1px dashed #e5ecdd;
-  font-size: 11px;
+  font-size: 13px;
 }
 .confirmation-summary span {
   color: #93a282;
@@ -1673,98 +1398,16 @@ label textarea {
   border-radius: 8px;
   padding: 20px;
 }
-.invoice-brand {
-  font-family: "Manrope", sans-serif;
-  font-size: 17px;
-  font-weight: 700;
-  color: #5a8050;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.invoice-brand span {
-  font-family: "DM Sans", sans-serif;
-  font-size: 7px;
-  letter-spacing: 1px;
-  color: #a9b39a;
-  font-weight: 400;
-}
-.invoice-preview .confirmation-summary {
-  margin-top: 12px;
-}
 .invoice-preview .confirmation-summary > div {
   padding: 10px 0;
 }
 .invoice-preview .confirmation-summary > div:last-child {
   border: 0;
 }
-.help-examples {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-.help-examples > div {
-  border: 1px solid #e6ecde;
-  background: #f9fbf5;
-  border-radius: 8px;
-  padding: 15px;
-  color: #80a06c;
-}
-.help-examples h4 {
-  font-size: 11px;
-  font-weight: 600;
-  color: #6e8b5c;
-  margin-top: 10px;
-}
-.help-examples p {
-  font-size: 10px;
-  color: #9ba98c;
-  margin-top: 7px;
-  line-height: 1.8;
-}
-.help-subtitle {
-  margin-top: 24px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.help-errors {
-  display: grid;
-  gap: 13px;
-  margin: 16px 0 25px;
-}
-.help-errors strong {
-  font-size: 10px;
-  color: #7c936b;
-  font-weight: 500;
-}
-.help-errors p {
-  font-size: 10px;
-  color: #a2ae95;
-  margin-top: 4px;
-  line-height: 1.7;
-}
-.notification-item {
-  padding: 18px 0;
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  border-top: 1px solid #e6ecde;
-  color: #6a9360;
-}
-.notification-item strong {
-  font-size: 11px;
-  font-weight: 500;
-}
-.notification-item p {
-  margin-top: 8px;
-  font-size: 10px;
-  color: #9eac90;
-  line-height: 1.7;
-}
 .toast {
   position: fixed;
   bottom: 25px;
-  left: calc(50% + 90px);
+  left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -1775,7 +1418,7 @@ label textarea {
   border-radius: 9px;
   box-shadow: 0 8px 40px #24441a20;
   padding: 14px 17px;
-  font-size: 12px;
+  font-size: 14px;
   z-index: 100;
   max-width: 85vw;
   animation: fadeIn 0.2s;
@@ -1803,14 +1446,6 @@ label textarea {
   }
 }
 @media (min-width: 1450px) {
-  .sidebar {
-    width: 240px;
-    padding-left: 23px;
-    padding-right: 23px;
-  }
-  .main-shell {
-    margin-left: 240px;
-  }
   main {
     padding: 37px 42px 0;
   }
@@ -1821,7 +1456,7 @@ label textarea {
     padding: 21px 23px;
   }
   .stat-top {
-    font-size: 12px;
+    font-size: 14px;
   }
   .voice-card {
     padding: 25px 28px 16px;
@@ -1833,16 +1468,16 @@ label textarea {
     padding: 17px 0;
   }
   .assistant-title h2 {
-    font-size: 15px;
+    font-size: 17px;
   }
   .journey-card {
     padding-top: 22px;
   }
   .journey-card > p {
-    font-size: 10px;
+    font-size: 12px;
   }
   .journey-heading h3 {
-    font-size: 12px;
+    font-size: 14px;
   }
   td {
     padding-top: 16px;
@@ -1850,21 +1485,10 @@ label textarea {
   }
   .table-tabs button,
   .search-field input {
-    font-size: 10px;
-  }
-  .page-heading p {
     font-size: 12px;
   }
 }
 @media (max-width: 1150px) {
-  .sidebar {
-    width: 195px;
-    padding-left: 11px;
-    padding-right: 11px;
-  }
-  .main-shell {
-    margin-left: 195px;
-  }
   main {
     padding-left: 22px;
     padding-right: 22px;
@@ -1882,11 +1506,7 @@ label textarea {
     padding: 13px;
   }
   .stat-top {
-    font-size: 9px;
-  }
-  .stat-icon {
-    width: 27px;
-    height: 28px;
+    font-size: 12px;
   }
   .workspace-grid {
     grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
@@ -1908,14 +1528,6 @@ label textarea {
     padding-left: 15px;
     padding-right: 15px;
   }
-  .clinic-switch {
-    font-size: 9.5px;
-    gap: 6px;
-  }
-  .date-chip {
-    font-size: 8px;
-    padding: 8px;
-  }
   .rx-editor {
     grid-template-columns: repeat(3, 1fr);
   }
@@ -1923,56 +1535,13 @@ label textarea {
     justify-self: end;
   }
   .breadcrumb {
-    font-size: 10px;
+    font-size: 12px;
     gap: 8px;
   }
 }
 @media (max-width: 950px) {
-  .sidebar {
-    width: 76px;
-    padding: 25px 10px 0;
-  }
-  .brand {
-    padding: 0 9px;
-  }
-  .brand > span:last-child,
-  .workspace-label,
-  .clinic-switch,
-  .nav-item > span,
-  .nav-item > em,
-  .voice-tip,
-  .help-link,
-  .sidebar-user > div,
-  .sidebar-user > .online-dot {
-    display: none;
-  }
-  .nav-item {
-    justify-content: center;
-    padding: 14px;
-  }
-  nav {
-    margin-top: 46px;
-  }
-  .sidebar-user {
-    justify-content: center;
-  }
-  .main-shell {
-    margin-left: 76px;
-  }
-  .sidebar-bottom {
-    padding-top: 30px;
-  }
   .page-heading h1 {
     font-size: 24px;
-  }
-  .app-footer {
-    font-size: 7px;
-  }
-  .date-chip {
-    font-size: 9px;
-  }
-  .toast {
-    left: calc(50% + 38px);
   }
 }
 @media (max-width: 760px) {
@@ -1987,9 +1556,6 @@ label textarea {
     gap: 10px;
   }
   .breadcrumb,
-  .header-divider {
-    display: none;
-  }
   .topbar {
     justify-content: flex-end;
   }
@@ -2015,16 +1581,13 @@ label textarea {
     grid-template-columns: repeat(2, 1fr);
   }
   .stat-top {
-    font-size: 10px;
+    font-size: 12px;
   }
   .page-heading {
     align-items: flex-start;
   }
   .page-heading h1 {
     font-size: 22px;
-  }
-  .date-chip {
-    display: none;
   }
   .voice-card {
     min-height: 455px;
@@ -2052,16 +1615,8 @@ label textarea {
     padding-left: 16px;
     padding-right: 16px;
   }
-  .app-footer {
-    align-items: flex-start;
-    gap: 14px;
-    flex-direction: column;
-  }
   .detail-card {
     padding: 18px;
-  }
-  .editor-header > span {
-    display: none;
   }
   .rx-editor {
     grid-template-columns: 1fr 1fr;
@@ -2077,19 +1632,10 @@ label textarea {
     gap: 10px;
   }
   .alternative-comparison p {
-    font-size: 9px;
-  }
-  .alternative-comparison h4 {
     font-size: 12px;
   }
-  .help-examples {
-    grid-template-columns: 1fr;
-  }
-  .help-examples > div {
-    padding: 12px;
-  }
-  .help-examples h4 {
-    margin-top: 5px;
+  .alternative-comparison h4 {
+    font-size: 14px;
   }
   .prescription-layout {
     padding: 0 14px 14px;
@@ -2099,23 +1645,9 @@ label textarea {
   }
 }
 @media (max-width: 520px) {
-  .sidebar {
-    width: 58px;
-    padding-left: 5px;
-    padding-right: 5px;
-  }
-  .brand {
-    padding: 0 5px;
-  }
   .brand-mark {
     width: 32px;
     height: 32px;
-  }
-  .nav-item {
-    padding: 12px;
-  }
-  .main-shell {
-    margin-left: 58px;
   }
   main {
     padding: 20px 13px 0;
@@ -2124,29 +1656,15 @@ label textarea {
     font-size: 20px;
     letter-spacing: -0.6px;
   }
-  .page-heading p {
-    line-height: 1.8;
-  }
   .stat-card {
     padding: 12px;
   }
   .stat-top {
-    font-size: 9px;
+    font-size: 12px;
     gap: 4px;
-  }
-  .stat-icon {
-    width: 23px;
-    height: 24px;
-    flex-shrink: 0;
-  }
-  .stat-icon svg {
-    width: 15px;
   }
   .stat-card > strong {
     font-size: 27px;
-  }
-  .stat-card small {
-    font-size: 8px;
   }
   .right-column {
     display: flex;
@@ -2158,7 +1676,7 @@ label textarea {
     margin-top: 15px;
   }
   .assistant-title h2 {
-    font-size: 12px;
+    font-size: 14px;
   }
   .voice-top {
     gap: 6px;
@@ -2167,34 +1685,17 @@ label textarea {
     gap: 7px;
   }
   .voice-top .badge {
-    font-size: 7px;
+    font-size: 12px;
     padding: 4px;
   }
   .voice-card {
     padding: 17px 13px 12px;
-  }
-  .prompt-chip {
-    font-size: 8px;
-    width: 100%;
   }
   .topbar-actions {
     gap: 9px;
   }
   .workspace-roles button {
     padding-inline: 6px;
-  }
-  .topbar-actions > .avatar {
-    display: none;
-  }
-  .role-selector {
-    padding: 7px;
-  }
-  .role-selector select {
-    font-size: 10px;
-    width: 94px;
-  }
-  .notification-button {
-    padding: 0;
   }
   .modal {
     padding: 25px 20px;
@@ -2216,7 +1717,7 @@ label textarea {
     padding: 10px;
   }
   .session-options strong {
-    font-size: 10px;
+    font-size: 12px;
   }
   .session-options button > svg {
     width: 14px;
@@ -2228,10 +1729,10 @@ label textarea {
     display: none;
   }
   .section-heading h3 {
-    font-size: 12px;
+    font-size: 14px;
   }
   .section-heading .btn {
-    font-size: 8px;
+    font-size: 12px;
     padding: 9px;
   }
   .rx-editor {
@@ -2239,7 +1740,7 @@ label textarea {
   }
   .toast {
     left: 50%;
-    font-size: 11px;
+    font-size: 13px;
   }
   .alternative-comparison {
     flex-direction: column;
@@ -2256,202 +1757,446 @@ label textarea {
     align-items: flex-start;
   }
   .rx-patient-heading h3 {
-    font-size: 15px;
+    font-size: 17px;
   }
 }
-/* Keep operational text readable against the quiet, low-chroma surfaces. */
-.workspace-label,
-.brand small,
-.clinic-switch small,
-.sidebar-user small,
-.voice-tip p,
-.help-link,
-.breadcrumb {
-  color: #697c72;
+/* Dashboard visual uses a quiet neutral shell, thin outlines, and tabular totals. */
+.dashboard-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: 16px;
+  align-items: start;
 }
-.eyebrow,
-.date-chip {
-  color: #637c6d;
+.dashboard-overview > * {
+  grid-column: 1 / -1;
 }
-.page-heading p,
+.dashboard-breakdown {
+  overflow: hidden;
+}
+.breakdown-heading {
+  padding: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.breakdown-heading h3 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.breakdown-list {
+  padding: 0 16px;
+}
+.breakdown-list li {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+}
+.breakdown-list li + li {
+  border-top: 1px solid var(--border);
+}
+.breakdown-list strong {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.breadcrumb,
 .stat-top,
-.stat-card small {
-  color: #6c7f74;
-}
-.stat-card small.positive {
-  color: #46815f;
-}
-.prompt-chip {
-  color: #627e59;
-}
-.voice-input textarea::placeholder {
-  color: #718478;
-}
-.badge.neutral {
-  color: #657b67;
-}
-.badge.green {
-  color: #287052;
-}
-.badge.amber {
-  color: #906b24;
-}
-.badge.blue {
-  color: #4e74a0;
-}
-.badge.red {
-  color: #a55040;
-}
-.section-heading p,
-.action-list small {
-  color: #74816a;
-}
-.journey-card > p,
-.journey-step > span,
-.demo-tag {
-  color: #6b805a;
-}
-.journey-link,
-.text-button {
-  color: #547644;
-}
+.dictation-instructions,
+.table-tabs button,
+.table-footer,
 .search-field,
+.session-text svg,
+.table-subtext,
+.patient-cell small,
+.muted-text {
+  color: var(--muted);
+}
+.table-footer,
+.table-subtext,
+.patient-cell small,
+.muted-text {
+  font-size: 13px;
+}
+.action-icon,
+.assistant-symbol,
+.medicine-symbol,
+.avatar,
+.modal-symbol {
+  border: 1px solid var(--border);
+  background: var(--canvas);
+  color: var(--muted);
+}
+.table-tabs button > span {
+  color: var(--muted);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.breadcrumb {
+  font-size: 14px;
+  gap: 7px;
+}
+.breadcrumb strong,
+.workspace-roles button[aria-pressed="true"] {
+  color: var(--foreground);
+}
+.topbar-actions {
+  gap: 10px;
+}
+.workspace-roles {
+  background: var(--canvas);
+}
+.workspace-roles button {
+  padding: 5px 9px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--muted);
+  border: 1px solid transparent;
+}
+.workspace-roles button:hover {
+  background: var(--surface-subtle);
+}
+.workspace-roles button[aria-pressed="true"] {
+  background: var(--surface);
+  border-color: var(--border);
+}
+.role-selector {
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.assistant-title h2 {
+  font-weight: 600;
+  font-size: 17px;
+}
+.dictation-instructions {
+  margin-top: 8px;
+}
+.voice-input,
+.search-field {
+  border-color: var(--border);
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.voice-input:focus-within,
+.search-field:focus-within {
+  border-color: var(--ring);
+}
+.voice-input textarea {
+  color: var(--foreground);
+  min-height: 53px;
+}
+.voice-input textarea::placeholder,
 .search-field input::placeholder,
-.table-tabs button {
-  color: #738465;
+label input::placeholder,
+label textarea::placeholder {
+  color: var(--muted);
+}
+.input-actions > button,
+.input-actions > button:disabled,
+.btn.primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--surface);
+}
+.input-actions > button:enabled:hover,
+.btn.primary:hover {
+  background: var(--primary-hover);
+}
+.btn.secondary:hover,
+.row-button:hover {
+  background: var(--canvas);
+}
+.action-list {
+  margin-top: 8px;
+}
+.action-list button {
+  padding: 11px 0;
+  border-color: var(--border);
+}
+.action-list strong,
+.action-list button:hover strong,
+.text-button,
+.modal h2,
+td strong {
+  color: var(--foreground);
+}
+.action-list button:hover strong,
+.text-button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.action-list strong,
+.patient-cell strong {
+  font-size: 15px;
+}
+.action-list button > svg {
+  color: var(--muted);
+}
+.table-toolbar,
+.table-footer,
+.row-button,
+.modal,
+.btn.secondary {
+  border-color: var(--border);
+}
+.records-card > .section-heading,
+.table-toolbar,
+.table-footer,
+th,
+td {
+  padding-inline: 16px;
+}
+.records-card > .section-heading {
+  padding-block: 16px;
+}
+.table-tabs button.selected {
+  color: var(--foreground);
+  border-color: var(--foreground);
+}
+.table-tabs button,
+.search-field input,
+.session-text,
+.text-button,
+.btn {
+  font-size: 14px;
+}
+.search-field {
+  width: 170px;
 }
 th {
-  color: #6f805e;
+  color: var(--muted);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: 0.045em;
 }
-td,
-.session-text {
-  color: #657a57;
+th,
+td {
+  border-color: var(--border);
 }
-.patient-cell small,
-.table-subtext,
-.muted-text,
-.table-footer,
-.app-footer {
-  color: #7a896a;
+td {
+  color: var(--foreground);
+  font-size: 14px;
 }
-.footer-brand {
-  color: #627c53;
+tbody tr:hover {
+  background: var(--surface-subtle);
 }
-.row-button {
-  color: #6f875d;
+.row-button,
+.btn.secondary,
+.session-text,
+.confirmation-summary strong {
+  color: var(--foreground);
 }
-.rx-patient-heading p,
-.medicine-detail p,
-.medicine-detail > small,
-.rx-notes,
-.card-actions > span,
-.editor-header > span {
-  color: #6b7e5a;
+.btn.secondary {
+  background: var(--surface);
 }
-.substitution-box p,
-.inline-message {
-  color: #827348;
+.patient-actions .btn {
+  min-height: 36px;
+  padding: 6px 10px;
 }
-.substitution-box h4 {
-  color: #7a6434;
+.badge {
+  font-size: 13px;
+  font-weight: 500;
+  color: #246349;
+}
+.badge.neutral {
+  color: var(--muted);
+  background: var(--canvas);
+  border-color: var(--border);
+  font-size: 13px;
+}
+.badge.amber {
+  color: #805422;
+}
+.badge.blue {
+  color: #325b8c;
+}
+.badge.red {
+  color: #984130;
 }
 .modal-intro,
 .empty-state p,
+.rx-patient-heading p,
 .prescription-list small,
-.help-examples p,
-.help-errors p,
-.notification-item p {
-  color: #748567;
+.medicine-detail p,
+.medicine-detail > small,
+.confirmation-summary span {
+  color: var(--muted);
 }
-.inline-message.success {
-  color: #4c7740;
+label,
+label input,
+label select,
+label textarea {
+  font-size: 14px;
+  color: var(--foreground);
 }
-.inline-message.error {
-  color: #a15a40;
+label input,
+label select,
+label textarea {
+  border-color: var(--border);
 }
-.confirmation-summary span,
-.demo-note {
-  color: #788a66;
-}
-label input::placeholder,
-label textarea::placeholder {
-  color: #7e906e;
-}
-.alternative-comparison p,
-.alternative-comparison small {
-  color: #738362;
-}
-.standalone-pharmacy > p {
-  line-height: 1.8;
-}
-.stat-top {
-  font-size: 11px;
-}
-.stat-card small {
-  font-size: 10px;
-}
-.section-heading p,
-.action-list small,
-.journey-card > p {
-  font-size: 10px;
-}
-.action-list strong {
-  font-size: 12px;
-}
-.table-tabs button,
-.search-field input {
-  font-size: 10px;
-}
-th {
-  font-size: 8px;
-}
-td {
-  font-size: 11px;
-}
-.patient-cell strong {
-  font-size: 11px;
-}
-.patient-cell small,
-.table-subtext,
-.table-footer {
-  font-size: 9px;
-}
-.badge {
-  font-size: 10px;
-}
-.badge.neutral {
-  font-size: 9px;
-}
-.session-text,
-.prompt-chip {
-  font-size: 10px;
-}
-.nav-item {
-  font-size: 13px;
-}
-.clinic-switch {
-  font-size: 11px;
-}
-@media (max-width: 1150px) {
-  .clinic-switch {
-    font-size: 9.5px;
+@media (min-width: 1200px) {
+  .workspace-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .stat-top {
-    font-size: 10px;
+  .workspace-grid > .voice-card {
+    grid-column: span 3;
+  }
+  .dashboard-overview > .records-card:has(+ .dashboard-breakdown) {
+    grid-column: span 3;
+  }
+  .dashboard-overview > .dashboard-breakdown {
+    grid-column: span 1;
+  }
+}
+@media (max-width: 1199px) {
+  .dashboard-breakdown {
+    margin-top: 16px;
+  }
+}
+@media (max-width: 950px) {
+}
+@media (max-width: 760px) {
+  .voice-card {
+    min-height: auto;
+  }
+  .right-column {
+    display: flex;
+  }
+  .table-toolbar {
+    flex-wrap: wrap;
+  }
+  .table-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .search-field {
+    width: 100%;
   }
 }
 @media (max-width: 520px) {
-  .stat-top {
-    font-size: 9px;
+  .stat-top,
+  .section-heading .btn {
+    font-size: 13px;
   }
-  .voice-top .badge {
-    font-size: 7px;
+  .workspace-roles button {
+    padding-inline: 5px;
   }
-  .prompt-chip {
-    font-size: 8px;
+  .topbar-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    padding-block: 5px;
   }
-  .stat-card small {
-    font-size: 9px;
+}
+@media (max-width: 640px) {
+  .app-shell {
+    display: block;
+  }
+  .topbar {
+    position: static;
+    padding: 0 12px;
+  }
+  .page-heading {
+    flex-wrap: wrap;
+  }
+  .page-heading-actions {
+    justify-content: flex-start;
+  }
+  .patient-directory .search-field {
+    width: 100%;
+  }
+  .patient-directory .patient-cell > .avatar,
+  .appointment-records .patient-cell > .avatar {
+    display: none;
+  }
+  .patient-directory .patient-cell {
+    white-space: normal;
+  }
+  .patient-directory .button-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .appointment-records .table-tabs {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  :is(.appointment-records, .patient-directory) table {
+    display: block;
+    white-space: normal;
+  }
+  :is(.appointment-records, .patient-directory) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  :is(.appointment-records, .patient-directory) tbody {
+    display: grid;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  :is(.appointment-records, .patient-directory) tbody:empty {
+    padding: 0;
+  }
+  :is(.appointment-records, .patient-directory) tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "patient status"
+      "contact session"
+      "actions actions";
+    gap: 8px 12px;
+    align-items: start;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .patient-directory tbody tr {
+    grid-template-areas:
+      "patient contact"
+      "actions actions";
+  }
+  :is(.appointment-records, .patient-directory) td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  :is(.appointment-records, .patient-directory) [data-field="patient"] {
+    grid-area: patient;
+  }
+  :is(.appointment-records, .patient-directory) [data-field="contact"] {
+    grid-area: contact;
+  }
+  .patient-directory [data-field="contact"] {
+    text-align: right;
+  }
+  .appointment-records [data-field="session"] {
+    grid-area: session;
+    text-align: right;
+  }
+  .appointment-records [data-field="status"] {
+    grid-area: status;
+    justify-self: end;
+  }
+  :is(.appointment-records, .patient-directory) [data-field="actions"] {
+    grid-area: actions;
+    border-top: 1px solid var(--border);
+  }
+  .patient-directory [data-field="actions"] {
+    padding-top: 8px;
+  }
+  .appointment-records [data-field="actions"]:empty {
+    display: none;
+  }
+  .appointment-records [data-field="actions"] button {
+    min-height: 36px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2460,5 +2205,108 @@ td {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+
+.consultation-section,
+.appointment-records[tabindex="-1"] {
+  scroll-margin-top: calc(var(--header-height) + 16px);
+}
+
+.consultation-section > .workspace-command {
+  margin: 0 0 16px;
+}
+
+.records-card > .workspace-command {
+  margin: 16px;
+}
+
+.table-heading-actions > input[type="date"] {
+  width: auto;
+}
+
+
+.header-identity,
+.topbar-controls,
+.header-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.header-clock {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.header-profile {
+  gap: 8px;
+  flex: none;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border);
+}
+
+.header-profile strong,
+.header-profile small {
+  display: block;
+}
+
+.header-profile strong {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.header-profile small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.patient-directory {
+  margin-top: 16px;
+}
+
+@media (max-width: 800px) {
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    gap: 4px 12px;
+    padding-block: 6px;
+  }
+
+  .header-identity {
+    grid-column: 1;
+    grid-row: 1;
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+
+  .topbar-actions {
+    display: contents;
+  }
+
+  .header-profile {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    padding-inline-start: 0;
+    border: 0;
+  }
+
+  .topbar-controls {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .header-clock {
+    font-size: 12px;
   }
 }

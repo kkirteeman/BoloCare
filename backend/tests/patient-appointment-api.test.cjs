@@ -93,6 +93,35 @@ test("patient, doctor, and appointment APIs validate, prevent conflicts, cancel,
       date: "2030-06-15",
       session: "1 PM–6 PM",
     };
+    const newPatient = { ...patientPayload, name: "Walk-in Patient", phone: "9000000987" };
+    const newBooking = { ...appointmentPayload, patientId: undefined, patient: newPatient };
+    const failedBooking = await request(api.baseUrl, "/appointments", {
+      method: "POST",
+      body: JSON.stringify({ ...newBooking, doctorId: "missing-doctor" }),
+    });
+    assert.equal(failedBooking.response.status, 404);
+    const rolledBackPatient = await request(api.baseUrl, `/patients?search=${newPatient.phone}`);
+    assert.deepEqual(rolledBackPatient.body.patients, []);
+
+    const walkIn = await request(api.baseUrl, "/appointments", {
+      method: "POST",
+      body: JSON.stringify({ ...newBooking, date: "2030-06-16" }),
+    });
+    assert.equal(walkIn.response.status, 201);
+    assert.equal(walkIn.body.appointment.patient.phone, newPatient.phone);
+    const returningPatient = await request(api.baseUrl, "/appointments", {
+      method: "POST",
+      body: JSON.stringify({ ...newBooking, date: "2030-06-17" }),
+    });
+    assert.equal(returningPatient.response.status, 201);
+    assert.equal(returningPatient.body.appointment.patient.id, walkIn.body.appointment.patient.id);
+    const mismatchedPatient = await request(api.baseUrl, "/appointments", {
+      method: "POST",
+      body: JSON.stringify({ ...newBooking, patientId }),
+    });
+    assert.equal(mismatchedPatient.response.status, 409);
+    assert.match(mismatchedPatient.body.error, /patient details differ/i);
+
     const booked = await request(api.baseUrl, "/appointments", {
       method: "POST",
       body: JSON.stringify(appointmentPayload),

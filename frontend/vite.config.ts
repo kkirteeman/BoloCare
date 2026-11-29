@@ -7,19 +7,26 @@ import path from 'node:path'
 import siteConfiguration from './.figma/make/site.json' with { type: 'json' }
 
 
+function viteListener(host: string | undefined, port: string | undefined) {
+  return { host: host || '0.0.0.0', port: parseInt(port || '8443') }
+}
+
 // Vite config — https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   // .figma/make/deploy-preview passes `--mode development` for cached-preview builds.
   const emitSourcemaps = mode === 'development'
+  const { FIGMA_PUBLIC_URL, FIGMA_DEV_SERVER_HOST, PORT } = process.env
+  const listener = viteListener(FIGMA_DEV_SERVER_HOST, PORT)
+  const base = FIGMA_PUBLIC_URL ? FIGMA_PUBLIC_URL + '/' : '/'
 
   return {
-    base: process.env.FIGMA_PUBLIC_URL ? `${process.env.FIGMA_PUBLIC_URL}/` : '/',
+    base,
     build: {
       sourcemap: emitSourcemaps ? 'inline' : false,
       minify: !emitSourcemaps,
     },
     plugins: [
-react(),
+      react(),
       tailwindcss(),
       figmaSiteConfiguration(siteConfiguration),
       figmaErrorOverlayReplay(),
@@ -33,8 +40,7 @@ react(),
       },
     },
     server: {
-      host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
-      port: parseInt(process.env.PORT || '8443'),
+      ...listener,
       strictPort: true,
       // Tool files are separate from application source and must not trigger preview updates.
       watch: {
@@ -42,8 +48,7 @@ react(),
       },
     },
     preview: {
-      host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
-      port: parseInt(process.env.PORT || '8443'),
+      ...listener,
     },
   }
 })
@@ -75,114 +80,138 @@ type FigmaSiteConfiguration = {
   }
 }
 
+function sanitizeHtmlValue(value: string | undefined, fallback = ''): string {
+  return value?.replace(/[^a-zA-Z0-9_-]/g, '') || fallback
+}
+function escapeHtmlText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+function replaceHtmlCommentSlot(html: string, slotName: string, content: string): string {
+  return html.replace(`<!-- ${slotName} -->`, content)
+}
+
 /** Applies /.figma/make/site.json to the generated document shell. */
 function figmaSiteConfiguration(config: FigmaSiteConfiguration): Plugin {
-  function sanitizeHtmlValue(value: string | undefined): string {
-    return value?.replace(/[^a-zA-Z0-9_-]/g, '') || ''
-  }
-  function escapeHtmlText(value: string): string {
-    return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  }
-  function replaceHtmlCommentSlot(html: string, slotName: string, content: string): string {
-    return html.replace(`<!-- ${slotName} -->`, content)
-  }
-
-  const title = config.title ?? "Figma Make App"
-  const description = config.description ?? ''
-  // Imported HTML keeps its own favicon. New Makes use PNG because Google Search does not
-  // support SVG favicons, even though browsers do.
-  const favicon = config.icons?.icon ?? '/favicon.png'
-  const socialImage = config.openGraph?.image ?? ''
-  const language = sanitizeHtmlValue(config.language) || 'en'
-  const googleAnalyticsId = sanitizeHtmlValue(config.analytics?.googleAnalyticsId)
-  const headStart = config.customScripts?.headStart ?? ''
-  const headEnd = config.customScripts?.headEnd ?? ''
-  const bodyStart = config.customScripts?.bodyStart ?? ''
-  const bodyEnd = config.customScripts?.bodyEnd ?? ''
-  const robotsTxt = config.robots?.index === false ? 'User-agent: *\nDisallow: /\n' : ''
-
+  const { language, slots, tags, robotsTxt } = configuredSite(config)
   return {
     name: 'figma-site-configuration',
     configureServer(server) {
+      if (!robotsTxt) return
       server.middlewares.use((req, res, next) => {
-        if (!robotsTxt || req.url?.split('?')[0] !== '/robots.txt') return next()
-
+        if (req.url?.split('?')[0] !== '/robots.txt') return next()
         res.setHeader('Content-Type', 'text/plain; charset=utf-8')
         res.end(robotsTxt)
       })
     },
     generateBundle() {
-      if (!robotsTxt) return
-
-      this.emitFile({
-        type: 'asset',
-        fileName: 'robots.txt',
-        source: robotsTxt,
-      })
+      if (robotsTxt) this.emitFile({ type: 'asset', fileName: 'robots.txt', source: robotsTxt })
     },
     transformIndexHtml: {
       order: 'pre',
       handler(html) {
-        let result = html
-        result = replaceHtmlCommentSlot(result, 'figma:lang', language)
-        result = replaceHtmlCommentSlot(result, 'figma:title', escapeHtmlText(title))
-        result = replaceHtmlCommentSlot(result, 'figma:head-start', headStart)
-        result = replaceHtmlCommentSlot(result, 'figma:head-end', headEnd)
-        result = replaceHtmlCommentSlot(result, 'figma:body-start', bodyStart)
-        result = replaceHtmlCommentSlot(result, 'figma:body-end', bodyEnd)
+        const result = Object.entries({ lang: language, ...slots }).reduce(
+          (document, [slot, value]) => replaceHtmlCommentSlot(document, 'figma:' + slot, value),
+          html,
+        )
+        return { html: result, tags }
+      },
+    },
+  }
+}
 
-        const tags: HtmlTagDescriptor[] = []
-        if (description) {
-          tags.push({ tag: 'meta', attrs: { name: 'description', content: description }, injectTo: 'head' })
-        }
-        if (config.robots?.index === false) {
-          tags.push({ tag: 'meta', attrs: { name: 'robots', content: 'noindex, nofollow' }, injectTo: 'head' })
-        }
-        if (favicon) {
-          tags.push({ tag: 'link', attrs: { rel: 'icon', href: favicon }, injectTo: 'head' })
-        }
-        if (title) {
-          tags.push({ tag: 'meta', attrs: { property: 'og:title', content: title }, injectTo: 'head' })
-        }
-        if (description) {
-          tags.push({ tag: 'meta', attrs: { property: 'og:description', content: description }, injectTo: 'head' })
-        }
-        if (socialImage) {
-          tags.push(
-            { tag: 'meta', attrs: { property: 'og:image', content: socialImage }, injectTo: 'head' },
-            { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' }, injectTo: 'head' },
-            { tag: 'meta', attrs: { name: 'twitter:image', content: socialImage }, injectTo: 'head' },
-          )
-        }
+function configuredSite(config: FigmaSiteConfiguration) {
+  const title = config.title ?? 'Figma Make App'
+  const slots = siteInsertionSlots(title, config.customScripts)
+  const noIndex = config.robots?.index === false
+  return {
+    language: sanitizeHtmlValue(config.language, 'en'),
+    slots,
+    robotsTxt: noIndex ? 'User-agent: *\nDisallow: /\n' : '',
+    tags: [
+      ...siteMetadata(config, title, noIndex),
+      ...optionalSiteTags(config),
+    ],
+  }
+}
 
-        if (googleAnalyticsId) {
-          tags.push(
-            {
-              tag: 'script',
-              attrs: {
-                async: true,
-                src: `https://www.googletagmanager.com/gtag/js?id=${googleAnalyticsId}`,
-              },
-              injectTo: 'head',
-            },
-            {
-              tag: 'script',
-              children: `
+function optionalSiteTags(config: FigmaSiteConfiguration) {
+  return [
+    ...analyticsTags(sanitizeHtmlValue(config.analytics?.googleAnalyticsId)),
+    ...bypassLinkTags(config.accessibility?.addBypassLinks),
+  ]
+}
+
+function siteInsertionSlots(title: string, scripts: FigmaSiteConfiguration['customScripts']) {
+  const names = {
+    'head-start': 'headStart',
+    'head-end': 'headEnd',
+    'body-start': 'bodyStart',
+    'body-end': 'bodyEnd',
+  } as const
+  return {
+    title: escapeHtmlText(title),
+    ...Object.fromEntries(Object.entries(names).map(([slot, field]) => [slot, scripts?.[field] ?? ''])),
+  }
+}
+
+function faviconTags(icons: FigmaSiteConfiguration['icons']): HtmlTagDescriptor[] {
+  const href = icons?.icon ?? '/favicon.png'
+  return href ? [{ tag: 'link', attrs: { rel: 'icon', href }, injectTo: 'head' }] : []
+}
+
+function siteMetadata(config: FigmaSiteConfiguration, title: string, noIndex: boolean): HtmlTagDescriptor[] {
+  const description = config.description
+  const image = config.openGraph?.image
+  const primary = [
+    { name: 'description', content: description },
+    { name: 'robots', content: noIndex ? 'noindex, nofollow' : undefined },
+  ]
+  const social = [
+    { property: 'og:title', content: title },
+    { property: 'og:description', content: description },
+    { property: 'og:image', content: image },
+    { name: 'twitter:card', content: image && 'summary_large_image' },
+    { name: 'twitter:image', content: image },
+  ]
+  return [...metaTags(primary), ...faviconTags(config.icons), ...metaTags(social)]
+}
+
+function metaTags(entries: { name?: string; property?: string; content?: string }[]): HtmlTagDescriptor[] {
+  return entries.flatMap(({ content, ...attrs }) =>
+    content ? [{ tag: 'meta', attrs: { ...attrs, content }, injectTo: 'head' }] : [],
+  )
+}
+
+function analyticsTags(googleAnalyticsId: string): HtmlTagDescriptor[] {
+  if (!googleAnalyticsId) return []
+  return [
+    {
+      tag: 'script',
+      attrs: {
+        async: true,
+        src: `https://www.googletagmanager.com/gtag/js?id=${googleAnalyticsId}`,
+      },
+      injectTo: 'head',
+    },
+    {
+      tag: 'script',
+      children: `
   window.dataLayer = window.dataLayer || [];
   function gtag(){dataLayer.push(arguments);}
   gtag('js', new Date());
   gtag('config', ${JSON.stringify(googleAnalyticsId)});
 `,
-              injectTo: 'head',
-            },
-          )
-        }
+      injectTo: 'head',
+    },
+  ]
+}
 
-        if (config.accessibility?.addBypassLinks) {
-          tags.push(
-            {
-              tag: 'style',
-              children: `
+function bypassLinkTags(enabled?: boolean): HtmlTagDescriptor[] {
+  if (!enabled) return []
+  return [
+    {
+      tag: 'style',
+      children: `
   .figma-bypass-link {
     position: fixed;
     top: 8px;
@@ -200,24 +229,20 @@ function figmaSiteConfiguration(config: FigmaSiteConfiguration): Plugin {
     transform: translateY(0);
   }
 `,
-              injectTo: 'head',
-            },
-            {
-              tag: 'a',
-              attrs: { class: 'figma-bypass-link', href: '#root' },
-              children: 'Skip to content',
-              injectTo: 'body-prepend',
-            },
-          )
-        }
-
-        return {
-          html: result,
-          tags,
-        }
-      },
+      injectTo: 'head',
     },
-  }
+    {
+      tag: 'a',
+      attrs: { class: 'figma-bypass-link', href: '#root' },
+      children: 'Skip to content',
+      injectTo: 'body-prepend',
+    },
+  ]
+}
+
+function overlayMessageType(payload: unknown) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
+  return (payload as { type?: string }).type
 }
 
 /**
@@ -243,14 +268,9 @@ function figmaErrorOverlayReplay(): Plugin {
       const origSend = server.ws.send.bind(server.ws) as (...args: any[]) => void
       server.ws.send = ((...args: any[]) => {
         const payload = args[0]
-        if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-          const type = (payload as { type?: string }).type
-          if (type === 'error') {
-            lastError = payload as object
-          } else if (type === 'update' || type === 'full-reload') {
-            lastError = null
-          }
-        }
+        const type = overlayMessageType(payload)
+        if (type === 'error') lastError = payload
+        if (type === 'update' || type === 'full-reload') lastError = null
         return origSend(...args)
       }) as typeof server.ws.send
 
@@ -280,6 +300,27 @@ function figmaReactRefreshBoundaryFallback(): Plugin {
   const hadRefreshBoundary = new Map<string, boolean>()
   const lostRefreshBoundaries = new Set<string>()
   let sendFullReload: (() => void) | null = null
+  const reloadPreview = () => sendFullReload?.()
+
+  function isRefreshModule(id: string) {
+    return /\.[jt]sx?(?:\?|$)/.test(id) && !id.includes('/node_modules/')
+  }
+
+  function hasLostBoundary(id: string | null) {
+    return id !== null && lostRefreshBoundaries.has(id.split('?')[0])
+  }
+
+  function findLostBoundary(modules: ModuleNode[]) {
+    const visited = new Set<ModuleNode>()
+    const pending = [...modules]
+    for (let current = pending.pop(); current; current = pending.pop()) {
+      if (visited.has(current)) continue
+      visited.add(current)
+      if (hasLostBoundary(current.id)) return true
+      pending.push(...current.importers)
+    }
+    return false
+  }
 
   return {
     name: 'figma-react-refresh-boundary-fallback',
@@ -291,38 +332,28 @@ function figmaReactRefreshBoundaryFallback(): Plugin {
     handleHotUpdate({ modules, server, timestamp }) {
       if (lostRefreshBoundaries.size === 0) return
 
-      const visited = new Set<ModuleNode>()
-      const pending = [...modules]
-      while (pending.length > 0) {
-        const current = pending.pop()
-        if (!current || visited.has(current)) continue
-        visited.add(current)
+      if (!findLostBoundary(modules)) return
 
-        const moduleId = current.id?.split('?')[0]
-        if (moduleId && lostRefreshBoundaries.has(moduleId)) {
-          const invalidated = new Set<ModuleNode>()
-          for (const updatedModule of modules) {
-            server.moduleGraph.invalidateModule(updatedModule, invalidated, timestamp, true)
-          }
-          sendFullReload?.()
-          return []
-        }
-
-        pending.push(...current.importers)
+      const invalidated = new Set<ModuleNode>()
+      for (const module of modules) {
+        server.moduleGraph.invalidateModule(module, invalidated, timestamp, true)
       }
+      reloadPreview()
+      return []
     },
     transform(code, id) {
-      if (!/\.[jt]sx?(?:\?|$)/.test(id) || id.includes('/node_modules/')) return null
+      if (!isRefreshModule(id)) return null
 
-      const moduleId = id.split('?')[0] ?? id
+      const [moduleId] = id.split('?')
       const hasRefreshBoundary = code.includes('registerExportsForReactRefresh')
       const previousHadRefreshBoundary = hadRefreshBoundary.get(moduleId)
       hadRefreshBoundary.set(moduleId, hasRefreshBoundary)
 
-      if (hasRefreshBoundary) lostRefreshBoundaries.delete(moduleId)
-      if (previousHadRefreshBoundary && !hasRefreshBoundary) {
+      if (hasRefreshBoundary) {
+        lostRefreshBoundaries.delete(moduleId)
+      } else if (previousHadRefreshBoundary) {
         lostRefreshBoundaries.add(moduleId)
-        queueMicrotask(() => sendFullReload?.())
+        queueMicrotask(reloadPreview)
       }
 
       return null
@@ -413,16 +444,18 @@ function figmaLinkedPackageSourcemaps(): Plugin {
     const linked = linkedPackages.find(({ realDir }) => file.startsWith(realDir + path.sep))
     return linked && path.join(linked.installedDir, path.relative(linked.realDir, file))
   }
+  function loadSourceMap(file: string, url: string) {
+    if (url.startsWith('data:')) {
+      return { map: JSON.parse(Buffer.from(url.split(',')[1], 'base64').toString()), mapDir: path.dirname(file) }
+    }
+    const mapFile = path.resolve(path.dirname(file), url)
+    return { map: JSON.parse(fs.readFileSync(mapFile, 'utf8')), mapDir: path.dirname(mapFile) }
+  }
+
   function readSourceMap(file: string, code: string) {
     const url = sourceMappingUrl.exec(code)?.[1]
     try {
-      if (url?.startsWith('data:')) {
-        return { map: JSON.parse(Buffer.from(url.split(',')[1], 'base64').toString()), mapDir: path.dirname(file) }
-      }
-      if (url) {
-        const mapFile = path.resolve(path.dirname(file), url)
-        return { map: JSON.parse(fs.readFileSync(mapFile, 'utf8')), mapDir: path.dirname(mapFile) }
-      }
+      if (url) return loadSourceMap(file, url)
     } catch {}
     // Without a usable input map, map every line to itself.
     const mappings = code.split('\n').map((_, i) => (i ? 'AACA' : 'AAAA'))
@@ -435,7 +468,7 @@ function figmaLinkedPackageSourcemaps(): Plugin {
     enforce: 'pre',
     load(id) {
       // Leave queried imports such as ?raw and ?url to Vite's own loaders.
-      if (id.includes('?') || !/\.[cm]?[jt]sx?$/.test(id) || !installedPath(id)) return null
+      if (!/^[^?]+\.[cm]?[jt]sx?$/.test(id) || !installedPath(id)) return null
 
       const code = fs.readFileSync(id, 'utf8')
       const { map, mapDir } = readSourceMap(id, code)

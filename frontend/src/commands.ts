@@ -26,7 +26,7 @@ function containsName(value: string, name: string) {
   return new RegExp("(?<![\\p{L}\\p{N}])" + escaped + "(?![\\p{L}\\p{N}])", "iu").test(value);
 }
 
-export function namedMedicines(value: string, medicines: Medicine[]) {
+function namedMedicines(value: string, medicines: Medicine[]) {
   return medicines.filter((medicine) => containsName(value, medicine.name));
 }
 
@@ -55,128 +55,195 @@ export function normalizeDoctorName(value: string) {
     .toLowerCase();
 }
 
-export function parseBookingCommand(value: string) {
-  const narration = parseVisitNarration(cleanCommand(value));
-  if (narration) return narration;
-  const { text, date, session } = parseSchedule(cleanCommand(value));
-  const registration = /^register\s+(?:a\s+)?(?:new patient\s+)?(.+)$/i.exec(text);
-  if (registration) {
-    const [identity, doctor, extra] = registration[1].split(
-      /[\s,]+and\s+(?:book|schedule)\s+(?:an?\s+)?appointment\s+with\s+/i,
-    );
-    const sex = /[\s,:;]+(?:(?:sex|gender)[:\s]+)?(male|female|other)$/i.exec(identity);
-    const profile = sex ? identity.slice(0, sex.index) : identity;
-    const [name, ...fields] = profile.split(/[\s,:;]+(?=(?:phone|age)\b)/i);
-    if (extra || !patientName.test(name)) return null;
+type VisitDetails = { name: string; phone: string; age: number; sex: string };
 
-    const details = {
-      name,
-      phone: "",
-      age: 0,
-      sex: sex ? sex[1][0].toUpperCase() + sex[1].slice(1).toLowerCase() : "",
-    };
-    for (const field of fields) {
-      const phone = /^phone(?: number)?[:\s]+([+\d\s-]+)$/i.exec(field);
-      const age = /^age[:\s]+(\d{1,3}|[a-z]+)$/i.exec(field);
-      if (phone && !details.phone) {
-        details.phone = phone[1].replace(/[\s-]/g, "").replace(/^\+91(?=\d{10}$)/, "");
-      } else if (age && !details.age) {
-        details.age = readNumber(age[1]);
-        if (!Number.isInteger(details.age)) return null;
-      } else {
-        return null;
-      }
-    }
-    return {
-      kind: "register" as const,
-      details,
-      doctor: doctor && normalizeDoctorName(doctor),
-      date,
-      session,
-    };
-  }
+function emptyVisitDetails(name: string): VisitDetails {
+  return { name, phone: "", age: 0, sex: "" };
+}
 
+function normalizePhone(value: string) {
+  return value.replace(/[\s-]/g, "").replace(/^\+91(?=\d{10}$)/, "");
+}
+
+function normalizeSex(value: string) {
+  return value[0].toUpperCase() + value.slice(1).toLowerCase();
+}
+
+function setVisitPhone(details: VisitDetails, match: RegExpExecArray | null) {
+  if (!match || details.phone) return false;
+  details.phone = normalizePhone(match[1]);
+  return true;
+}
+
+function setVisitSex(details: VisitDetails, match: RegExpExecArray | null) {
+  if (!match || details.sex) return false;
+  details.sex = normalizeSex(match[1]);
+  return true;
+}
+
+function setVisitAge(details: VisitDetails, match: RegExpExecArray | null) {
+  if (!match || details.age) return false;
+  const age = readNumber(match[1]);
+  if (!Number.isInteger(age)) return false;
+  details.age = age;
+  return true;
+}
+
+function readRegistrationField(details: VisitDetails, field: string) {
+  const phone = /^phone(?: number)?[:\s]+([+\d\s-]+)$/i.exec(field);
+  if (setVisitPhone(details, phone)) return true;
+  return setVisitAge(details, /^age[:\s]+(\d{1,3}|[a-z]+)$/i.exec(field));
+}
+
+function registrationDetails(identity: string) {
+  const sex = /[\s,:;]+(?:(?:sex|gender)[:\s]+)?(male|female|other)$/i.exec(identity);
+  const profile = sex ? identity.slice(0, sex.index) : identity;
+  const [name, ...fields] = profile.split(/[\s,:;]+(?=(?:phone|age)\b)/i);
+  if (!patientName.test(name)) return null;
+
+  const details = emptyVisitDetails(name);
+  setVisitSex(details, sex);
+  return fields.every((field) => readRegistrationField(details, field)) ? details : null;
+}
+
+function parseRegistration(identityAndDoctor: string) {
+  const [identity, doctor, extra] = identityAndDoctor.split(
+    /[\s,]+and\s+(?:book|schedule)\s+(?:an?\s+)?appointment\s+with\s+/i,
+  );
+  if (extra) return null;
+  const details = registrationDetails(identity);
+  if (!details) return null;
+  return { kind: "register" as const, details, doctor: doctor && normalizeDoctorName(doctor) };
+}
+
+function optionalDoctorName(doctor?: string) {
+  return doctor && normalizeDoctorName(doctor);
+}
+
+function parsePatientBooking(text: string) {
   const booking = /^(?:book|schedule)\s+(?:(?:an?\s+)?appointment\s+)?(?:for\s+)?(.+)$/i.exec(text);
   if (!booking) return null;
   const [identity, doctor, extra] = booking[1].split(/\s+with\s+/i);
   const patient = identity.trim().replace(/^(?:phone(?: number)?|number)\s+/i, "");
   if (extra || !patient) return null;
+  return { kind: "book" as const, patient, doctor: optionalDoctorName(doctor) };
+}
+
+export function parseBookingCommand(value: string) {
+  const cleaned = cleanCommand(value);
+  const narration = parseVisitNarration(cleaned);
+  if (narration) return narration;
+
+  const { text, date, session } = parseSchedule(cleaned);
+  const registration = /^register\s+(?:a\s+)?(?:new patient\s+)?(.+)$/i.exec(text);
+  const command = registration ? parseRegistration(registration[1]) : parsePatientBooking(text);
+  return command ? { ...command, date, session } : null;
+}
+
+function narratedAge(clause: string) {
+  return /^(?:(?:he|she)(?:['’]s| is)|aged?|age is)\s+(\d{1,3})(?: years? old)?$/i.exec(clause) ??
+    /^(\d{1,3}) years? old$/i.exec(clause);
+}
+
+function readNarratedDetails(details: VisitDetails, clause: string) {
+  if (setVisitAge(details, narratedAge(clause))) return true;
+  if (setVisitSex(details, /^(?:gender is |sex is )?(male|female|other)$/i.exec(clause))) return true;
+  const phone =
+    /^(?:(?:his|her|their) )?(?:phone|mobile)(?: number)?(?: is)?\s+([\d\s+-]+)$/i.exec(clause);
+  return setVisitPhone(details, phone);
+}
+
+function parseNarratedSchedule(clause: string) {
+  const visit =
+    /^(?:(?:he|she|they)(?:['’]d like| would like| wants?| needs?) to see|book(?: an appointment)? with)\s+(?:Dr|Doctor)\s+([\p{L}][\p{L} '-]*?)\s+(this|today|tomorrow)(?:\s+(morning|afternoon))?$/iu.exec(
+      clause,
+    );
+  if (!visit) return null;
+  const date = visit[2].toLowerCase();
   return {
-    kind: "book" as const,
-    patient,
-    doctor: doctor && normalizeDoctorName(doctor),
-    date,
-    session,
+    doctor: normalizeDoctorName(visit[1]),
+    date: date === "this" ? "today" : date,
+    session: visit[3]?.toLowerCase() ?? "",
   };
+}
+
+function readVisitSchedule(clause: string, previous: ReturnType<typeof parseNarratedSchedule>) {
+  return previous ? null : parseNarratedSchedule(clause);
+}
+
+function readNarratedVisit(details: VisitDetails, clauses: string[]) {
+  let schedule = null;
+  for (const clause of clauses) {
+    if (readNarratedDetails(details, clause)) continue;
+    schedule = readVisitSchedule(clause, schedule);
+    if (!schedule) return null;
+  }
+  return schedule;
 }
 
 // Consume every clause so an unrecognised instruction cannot silently change a visit.
 function parseVisitNarration(value: string) {
-  const arrival = /^(.+?)\s+is\s+(?:here|visiting)(?:\s+for the first time)?[.,;]\s*/i.exec(value);
-  if (!arrival || !patientName.test(arrival[1])) return null;
-  const details = { name: arrival[1].trim(), phone: "", age: 0, sex: "" };
+  const arrival = narratedArrival(value);
+  if (!arrival) return null;
+  const details = emptyVisitDetails(arrival[1].trim());
   const clauses = value
     .slice(arrival[0].length)
     .replace(/\bDr\.\s*/gi, "Dr ")
-    .split(/[.,;]\s*(?:and\s+)?|\s+and\s+/i);
-  let doctor = "",
-    date = "",
-    session = "";
-  for (const clause of clauses.map((part) => part.trim()).filter(Boolean)) {
-    const age =
-      /^(?:(?:he|she)(?:['’]s| is)|aged?|age is)\s+(\d{1,3})(?: years? old)?$/i.exec(clause) ??
-      /^(\d{1,3}) years? old$/i.exec(clause);
-    const sex = /^(?:gender is |sex is )?(male|female|other)$/i.exec(clause);
-    const phone =
-      /^(?:(?:his|her|their) )?(?:phone|mobile)(?: number)?(?: is)?\s+([\d\s+-]+)$/i.exec(clause);
-    const visit =
-      /^(?:(?:he|she|they)(?:['’]d like| would like| wants?| needs?) to see|book(?: an appointment)? with)\s+(?:Dr|Doctor)\s+([\p{L}][\p{L} '-]*?)\s+(this|today|tomorrow)(?:\s+(morning|afternoon))?$/iu.exec(
-        clause,
-      );
-    if (age && !details.age) details.age = Number(age[1]);
-    else if (sex && !details.sex)
-      details.sex = sex[1][0].toUpperCase() + sex[1].slice(1).toLowerCase();
-    else if (phone && !details.phone)
-      details.phone = phone[1].replace(/[\s-]/g, "").replace(/^\+91(?=\d{10}$)/, "");
-    else if (visit && !doctor) {
-      doctor = normalizeDoctorName(visit[1]);
-      date = visit[2].toLowerCase() === "this" ? "today" : visit[2].toLowerCase();
-      session = visit[3]?.toLowerCase() ?? "";
-    } else return null;
+    .split(/[.,;]\s*(?:and\s+)?|\s+and\s+/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const schedule = readNarratedVisit(details, clauses);
+  if (!schedule) return null;
+  return classifyNarratedVisit(details, arrival[0], schedule);
+}
+
+function narratedArrival(value: string) {
+  const arrival = /^(.+?)\s+is\s+(?:here|visiting)(?:\s+for the first time)?[.,;]\s*/i.exec(value);
+  if (!arrival || !patientName.test(arrival[1])) return null;
+  return arrival;
+}
+
+function classifyNarratedVisit(details: VisitDetails, arrival: string, schedule: NonNullable<ReturnType<typeof parseNarratedSchedule>>) {
+  if ([details.age, details.sex, details.phone].some(Boolean) || /first time/i.test(arrival)) {
+    return { kind: "register" as const, details, ...schedule };
   }
-  if (!doctor) return null;
-  if (!details.age && !details.sex && !details.phone && !/first time/i.test(arrival[0])) {
-    return { kind: "book" as const, patient: details.name, doctor, date, session };
-  }
-  return { kind: "register" as const, details, doctor, date, session };
+  return { kind: "book" as const, patient: details.name, ...schedule };
+}
+
+function parseStockRequest(command: string, medicines: Medicine[]) {
+  const supply =
+    /^(?:request|restock)\s+(\d+|[a-z]+)\s+(?:(?:more|additional)\s+)?(?:units|tablets)\s+of\s+(.+)$/i.exec(
+      command,
+    );
+  if (!supply) return null;
+  const quantity = readNumber(supply[1]);
+  const medicine = exactMedicine(supply[2].trim(), medicines);
+  if (!medicine || !validStockQuantity(quantity)) return null;
+  return { kind: "stock" as const, medicine, quantity };
+}
+
+function validStockQuantity(quantity: number) {
+  return Number.isSafeInteger(quantity) && quantity >= 1 && quantity <= 10000;
+}
+
+function exactMedicine(name: string, medicines: Medicine[]) {
+  const normalizedName = name.toLowerCase();
+  return medicines.find((entry) => entry.name.toLowerCase() === normalizedName);
+}
+
+function parseMedicineSearch(command: string, medicines: Medicine[]) {
+  const exact = exactMedicine(command, medicines);
+  if (exact) return { kind: "search" as const, medicine: exact };
+  if (!/^(?:check|find|search|is|do we have)\b/i.test(command)) return null;
+  const matches = namedMedicines(command, medicines);
+  return matches.length === 1 ? { kind: "search" as const, medicine: matches[0] } : null;
 }
 
 export function parsePharmacyCommand(value: string, medicines: Medicine[]) {
   const command = cleanCommand(value);
   const dispense = /^dispense(?:\s+(?:this\s+)?prescription(?:\s+for\s+(.+))?)?$/i.exec(command);
   if (dispense) return { kind: "dispense" as const, patient: dispense[1]?.trim() };
-
-  const supply =
-    /^(?:request|restock)\s+(\d+|[a-z]+)\s+(?:(?:more|additional)\s+)?(?:units|tablets)\s+of\s+(.+)$/i.exec(
-      command,
-    );
-  if (supply) {
-    const quantity = readNumber(supply[1]);
-    const medicine = medicines.find(
-      (entry) => entry.name.toLowerCase() === supply[2].trim().toLowerCase(),
-    );
-    if (medicine && Number.isSafeInteger(quantity) && quantity >= 1 && quantity <= 10000) {
-      return { kind: "stock" as const, medicine, quantity };
-    }
-  }
-
-  const exact = medicines.find((entry) => entry.name.toLowerCase() === command.toLowerCase());
-  if (exact) return { kind: "search" as const, medicine: exact };
-  if (/^(?:check|find|search|is|do we have)\b/i.test(command)) {
-    const matches = namedMedicines(command, medicines);
-    if (matches.length === 1) return { kind: "search" as const, medicine: matches[0] };
-  }
-  return null;
+  return parseStockRequest(command, medicines) ?? parseMedicineSearch(command, medicines);
 }
 
 export function prescriptionQuantity(item: Pick<RxItem, "dosage" | "frequency" | "duration">) {
@@ -202,38 +269,17 @@ export function parsePrescriptionCommand(
   const names = namedMedicines(regimenText, medicines);
   if (names.length !== 1) {
     return {
-      message:
-        "Say one exact inventory medicine name at a time, including the strength when shown.",
+      message: "Enter one exact medicine name, including its listed strength.",
     };
   }
-  const command = regimenText.trim().toLowerCase();
-  const prefix = new RegExp(
-    "^(?:prescribe\\s+)?" + escapeRegExp(names[0].name.toLowerCase()) + "(?:\\s*,\\s*|\\s+)",
-  );
-  const regimen = prefix.test(command) ? command.replace(prefix, "") : "";
-  const match =
-    /^(\d+|[a-z]+)\s+tablets?[\s,]+(once|twice|(?:one|1)\s+time|(?:two|2|three|3|four|4)\s+times)\s+(?:daily|a day|per day)(?:[\s,]+(before|after)\s+food)?[\s,]+for\s+(\d+|[a-z]+)\s+days?$/.exec(
-      regimen,
-    );
-  const dose = readNumber(match?.[1]);
-  const days = readNumber(match?.[4]);
-  if (!match || !(dose >= 1 && dose <= 9 && days >= 1 && days <= 90)) {
+  const item = prescribedMedicine(regimenText, names[0]);
+  if (!item) {
     return {
-      message:
-        "Review the transcript. Say one whole-tablet dose, one daily frequency and a duration in days, or enter the details manually.",
+      message: "Enter a whole-tablet dose, daily frequency, and duration in days.",
     };
   }
-  const times =
-    match[2] === "once" ? 1 : match[2] === "twice" ? 2 : readNumber(match[2].split(/\s+/)[0]);
   return {
-    item: {
-      medicineId: names[0].id,
-      dosage: dose + (dose === 1 ? " tablet" : " tablets"),
-      frequency: frequencies[times - 1],
-      food: match[3] === "after" ? "After food" : match[3] === "before" ? "Before food" : "",
-      duration: days + (days === 1 ? " day" : " days"),
-      quantity: dose * times * days,
-    },
+    item,
     advice: notes
       .filter((note) => /^advise\s/i.test(note))
       .map((note) => note.replace(/^advise\s+(?:the patient to\s+)?/i, ""))
@@ -242,5 +288,49 @@ export function parsePrescriptionCommand(
       .filter((note) => /^recommend\s/i.test(note))
       .map((note) => note.replace(/^recommend\s+/i, ""))
       .join("; "),
+  };
+}
+
+function prescriptionRegimen(regimenText: string, medicine: Medicine) {
+  const command = regimenText.trim().toLowerCase();
+  const prefix = new RegExp(
+    "^(?:prescribe\\s+)?" + escapeRegExp(medicine.name.toLowerCase()) + "(?:\\s*,\\s*|\\s+)",
+  );
+  if (!prefix.test(command)) return null;
+  return /^(\d+|[a-z]+)\s+tablets?[\s,]+(once|twice|(?:one|1)\s+time|(?:two|2|three|3|four|4)\s+times)\s+(?:daily|a day|per day)(?:[\s,]+(before|after)\s+food)?[\s,]+for\s+(\d+|[a-z]+)\s+days?$/.exec(
+    command.replace(prefix, ""),
+  );
+}
+
+function withinRange(value: number, minimum: number, maximum: number) {
+  return value >= minimum && value <= maximum;
+}
+
+function dailyDoses(frequency: string) {
+  if (frequency === "once") return 1;
+  if (frequency === "twice") return 2;
+  return readNumber(frequency.split(/\s+/)[0]);
+}
+
+const foodInstructions: Record<string, string> = { after: "After food", before: "Before food" };
+
+function prescribedMedicine(regimenText: string, medicine: Medicine): RxItem | null {
+  const match = prescriptionRegimen(regimenText, medicine);
+  if (!match) return null;
+  const dose = readNumber(match[1]);
+  const days = readNumber(match[4]);
+  if (!withinRange(dose, 1, 9) || !withinRange(days, 1, 90)) return null;
+
+  return formatPrescriptionLine(medicine.id, dose, days, dailyDoses(match[2]), match[3]);
+}
+
+function formatPrescriptionLine(medicineId: string, dose: number, days: number, times: number, food = ""): RxItem {
+  return {
+    medicineId,
+    dosage: dose + (dose === 1 ? " tablet" : " tablets"),
+    frequency: frequencies[times - 1],
+    food: foodInstructions[food] ?? "",
+    duration: days + (days === 1 ? " day" : " days"),
+    quantity: dose * times * days,
   };
 }

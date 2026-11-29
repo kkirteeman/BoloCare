@@ -19,6 +19,9 @@ type AppointmentStatus = (typeof appointmentStatuses)[number];
 const activeAppointmentStatuses = ["scheduled", "confirmed", "waiting", "in_consultation"];
 const phonePattern = /^\d{10}$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const patientSexes = new Set(["Male", "Female", "Other"]);
+const reschedulableStatuses = new Set<AppointmentStatus>(["scheduled", "confirmed", "waiting"]);
+type AppointmentSession = (typeof sessions)[number];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -35,16 +38,32 @@ function patientInput(body: unknown) {
   if (!isRecord(body)) throw new AppError("A patient request body is required.", 400);
 
   const name = requiredString(body.name, "name", 120);
-  const phone = typeof body.phone === "string" ? body.phone.replace(/\D/g, "") : "";
+  return {
+    name,
+    phone: patientPhone(body.phone),
+    age: patientAge(body.age),
+    sex: patientSex(body.sex),
+  };
+}
+
+function patientPhone(value: unknown): string {
+  const phone = typeof value === "string" ? value.replace(/\D/g, "") : "";
   if (!phonePattern.test(phone)) throw new AppError("phone must contain exactly 10 digits.", 400);
-  const { age, sex } = body;
+  return phone;
+}
+
+function patientAge(age: unknown): number {
   if (typeof age !== "number" || !Number.isInteger(age) || age < 1 || age > 120) {
     throw new AppError("age must be a whole number between 1 and 120.", 400);
   }
-  if (sex !== "Male" && sex !== "Female" && sex !== "Other") {
+  return age;
+}
+
+function patientSex(sex: unknown): string {
+  if (typeof sex !== "string" || !patientSexes.has(sex)) {
     throw new AppError("sex must be Male, Female, or Other.", 400);
   }
-  return { name, phone, age, sex };
+  return sex;
 }
 
 function isPatientPhoneConflict(error: unknown): boolean {
@@ -177,6 +196,56 @@ function findDoctor(db: SqliteDatabase, id: string, date: string) {
   };
 }
 
+function reschedulingPatientId(db: SqliteDatabase, id: string): string {
+  const appointment = db.prepare("SELECT patient_id AS patientId, status FROM appointments WHERE id = ?")
+    .get(id) as { patientId: string; status: AppointmentStatus } | undefined;
+  if (!appointment) throw new AppError("Appointment not found.", 404);
+  if (!reschedulableStatuses.has(appointment.status) ||
+      db.prepare("SELECT 1 FROM prescriptions WHERE appointment_id = ? AND status <> 'cancelled'").get(id)) {
+    throw new AppError("Only appointments without an active consultation or prescription can be rescheduled.", 409);
+  }
+  return appointment.patientId;
+}
+
+function bookingPatientId(db: SqliteDatabase, body: Record<string, unknown>): string {
+  if (body.patient === undefined) return requiredString(body.patientId, "patientId");
+
+  const details = patientInput(body.patient);
+  const patient = db.prepare("SELECT id, name, age, sex FROM patients WHERE phone = ?").get(details.phone) as
+    | { id: string; name: string; age: number; sex: string } | undefined;
+  if (patient) {
+    const sameIdentity = !body.patientId || body.patientId === patient.id;
+    const sameDetails = patient.name.toLowerCase() === details.name.toLowerCase() &&
+      patient.age === details.age && patient.sex === details.sex;
+    if (!sameIdentity || !sameDetails) {
+      throw new AppError("Patient details differ from the existing record. Check the patient directory.", 409);
+    }
+    return patient.id;
+  }
+
+  if (body.patientId) throw new AppError("Patient details changed. Check the patient directory.", 409);
+  const id = randomUUID();
+  db.prepare("INSERT INTO patients (id, name, phone, age, sex) VALUES (?, ?, ?, ?, ?)")
+    .run(id, details.name, details.phone, details.age, details.sex);
+  return id;
+}
+
+function appointmentSession(value: unknown): AppointmentSession {
+  const session = sessions.find((entry) => entry.code === value || entry.label === value);
+  if (!session) {
+    throw new AppError("Requested OPD session is unavailable. Choose 9 AM–1 PM or 1 PM–6 PM.", 409);
+  }
+  return session;
+}
+
+function requireDoctorAvailability(db: SqliteDatabase, doctorId: string, date: string, code: string) {
+  const doctor = findDoctor(db, doctorId, date);
+  if (!doctor) throw new AppError("Doctor not found.", 404);
+  if (!doctor.isActive || !doctor.availableSessions.some((session) => session.code === code && session.available)) {
+    throw new AppError("This doctor is not accepting appointments for the requested session.", 409);
+  }
+}
+
 function createRoutes(db: SqliteDatabase): Router {
   const router = Router();
 
@@ -307,48 +376,14 @@ function createRoutes(db: SqliteDatabase): Router {
   });
 
   const saveAppointment = db.transaction((body: Record<string, unknown>, existingId?: string) => {
-    const existing = existingId
-      ? db.prepare("SELECT patient_id AS patientId, status FROM appointments WHERE id = ?")
-          .get(existingId) as { patientId: string; status: AppointmentStatus } | undefined
-      : undefined;
-    if (existingId && !existing) throw new AppError("Appointment not found.", 404);
-    if (existing && (!["scheduled", "confirmed", "waiting"].includes(existing.status) ||
-        db.prepare("SELECT 1 FROM prescriptions WHERE appointment_id = ? AND status <> 'cancelled'").get(existingId))) {
-      throw new AppError("Only appointments without an active consultation or prescription can be rescheduled.", 409);
-    }
-    let patientId = existing?.patientId;
-    if (!existing && body.patient !== undefined) {
-      const details = patientInput(body.patient);
-      const patient = db.prepare("SELECT id, name, age, sex FROM patients WHERE phone = ?").get(details.phone) as
-        | { id: string; name: string; age: number; sex: string } | undefined;
-      if (patient) {
-        if ((body.patientId && body.patientId !== patient.id) || patient.name.toLowerCase() !== details.name.toLowerCase() ||
-            patient.age !== details.age || patient.sex !== details.sex) {
-          throw new AppError("Patient details differ from the existing record. Check the patient directory.", 409);
-        }
-        patientId = patient.id;
-      } else {
-        if (body.patientId) throw new AppError("Patient details changed. Check the patient directory.", 409);
-        patientId = randomUUID();
-        db.prepare("INSERT INTO patients (id, name, phone, age, sex) VALUES (?, ?, ?, ?, ?)").run(patientId, details.name, details.phone, details.age, details.sex);
-      }
-    }
-    patientId ??= requiredString(body.patientId, "patientId");
+    const patientId = existingId
+      ? reschedulingPatientId(db, existingId)
+      : bookingPatientId(db, body);
     const doctorId = requiredString(body.doctorId, "doctorId");
     const date = validDate(body.date);
-    const selectedSession = sessions.find(
-      (session) => session.code === body.session || session.label === body.session,
-    );
-    if (!selectedSession) {
-      throw new AppError("Requested OPD session is unavailable. Choose 9 AM–1 PM or 1 PM–6 PM.", 409);
-    }
+    const selectedSession = appointmentSession(body.session);
     if (!getPatient(db, patientId)) throw new AppError("Patient not found.", 404);
-
-    const doctor = findDoctor(db, doctorId, date);
-    if (!doctor) throw new AppError("Doctor not found.", 404);
-    if (!doctor.isActive || !doctor.availableSessions.some((session) => session.code === selectedSession.code && session.available)) {
-      throw new AppError("This doctor is not accepting appointments for the requested session.", 409);
-    }
+    requireDoctorAvailability(db, doctorId, date, selectedSession.code);
 
     const conflict = db
       .prepare(
@@ -367,7 +402,7 @@ function createRoutes(db: SqliteDatabase): Router {
 
     const appointmentId = existingId ?? randomUUID();
     const scheduledAt = `${date}T${selectedSession.startTime}:00+05:30`;
-    if (existing) {
+    if (existingId) {
       db.prepare(
         `UPDATE appointments SET doctor_id = ?, scheduled_at = ?, session = ?, status = 'confirmed',
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`,

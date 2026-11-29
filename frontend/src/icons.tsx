@@ -44,11 +44,6 @@ const paths: Record<string, React.ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
   check: <path d="m5 12 4 4L19 6" />,
   close: <path d="m6 6 12 12M6 18 18 6" />,
-  bell: (
-    <>
-      <path d="M18 8a6 6 0 0 0-12 0c0 8-3 8-3 10h18c0-2-3-2-3-10M10 22h4" />
-    </>
-  ),
   globe: (
     <>
       <circle cx="12" cy="12" r="9" />

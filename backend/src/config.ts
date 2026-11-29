@@ -1,8 +1,8 @@
 import "dotenv/config";
 import path from "node:path";
 
-function parsePort(value: string | undefined): number {
-  const port = Number(value ?? 3001);
+function parsePort(value = "3001"): number {
+  const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("PORT must be an integer between 1 and 65535.");
   }

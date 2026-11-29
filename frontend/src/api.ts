@@ -50,28 +50,23 @@ const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "http://localhost:3001/
   "",
 );
 
-async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiError(response: Response): Promise<Error> {
+  const body: { error?: unknown } | null = await response.json().catch(() => null);
+  const message = body?.error;
+  if (typeof message === "string" && message.trim()) return new Error(message);
+  return new Error(`Request failed (${response.status}).`);
+}
+
+async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${apiBaseUrl}${path}`, {
     ...init,
     headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...init.headers,
     },
     signal: AbortSignal.timeout(7000),
   });
-  if (!response.ok) {
-    let message = `Request failed (${response.status}).`;
-    try {
-      const body: unknown = await response.json();
-      if (typeof body === "object" && body !== null && "error" in body) {
-        const error = (body as { error?: unknown }).error;
-        if (typeof error === "string" && error.trim()) message = error;
-      }
-    } catch {
-      // Preserve the HTTP status message when the server response is not JSON.
-    }
-    throw new Error(message);
-  }
+  if (!response.ok) throw await apiError(response);
   return (await response.json()) as T;
 }
 
@@ -96,10 +91,6 @@ export function getPatientDirectory(search = "") {
   return apiRequest<{ patients: ApiPatient[]; total: number }>(`/patients${query}`);
 }
 
-export function getPatient(id: string) {
-  return apiRequest<{ patient: ApiPatient }>(`/patients/${encodeURIComponent(id)}`);
-}
-
 export function registerPatient(input: PatientInput): Promise<{
   patient: ApiPatient;
   created: boolean;
@@ -122,16 +113,12 @@ export async function listDoctors(date = getClinicDate()): Promise<ApiDoctor[]> 
 }
 
 export async function listAppointments(
-  filters: {
-    patientId?: string;
-    doctorId?: string;
-    date?: string;
-  } = {},
+  { patientId, doctorId, date }: { patientId?: string; doctorId?: string; date?: string } = {},
 ): Promise<ApiAppointment[]> {
   const query = new URLSearchParams();
-  if (filters.patientId) query.set("patientId", filters.patientId);
-  if (filters.doctorId) query.set("doctorId", filters.doctorId);
-  if (filters.date) query.set("date", filters.date);
+  for (const [key, value] of Object.entries({ patientId, doctorId, date })) {
+    if (value) query.set(key, value);
+  }
   const suffix = query.size ? `?${query.toString()}` : "";
   const result = await apiRequest<{ appointments: ApiAppointment[] }>(`/appointments${suffix}`);
   return result.appointments;

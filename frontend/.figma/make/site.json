@@ -1,6 +1,6 @@
 {
   "title": "BoloCare",
-  "description": "Voice-first platform for Indian clinics and pharmacies to manage patient registration, appointments, consultations, prescriptions, inventory, and dispensing in one connected workflow.",
+  "description": "Clinic appointments, prescriptions, and pharmacy inventory.",
   "robots": {
     "index": false
   },

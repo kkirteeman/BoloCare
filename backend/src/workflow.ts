@@ -184,25 +184,31 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
     response.json(readWorkspace(role, doctorId));
   });
 
-  const saveDraft = db.transaction((appointmentId: string, body: Record<string, unknown>) => {
+  function requireDraftAppointment(appointmentId: string, doctorId: unknown) {
     const appointment = db.prepare("SELECT doctor_id AS doctorId, status FROM appointments WHERE id = ?")
       .get(appointmentId) as { doctorId: string; status: string } | undefined;
     if (!appointment) throw new AppError("Appointment was not found.", 404);
-    requireDoctor(appointment.doctorId, body.doctorId);
+    requireDoctor(appointment.doctorId, doctorId);
     requireActiveAppointment(appointment.status);
+  }
 
+  function editableDraft(appointmentId: string, revision: unknown) {
     const current = db.prepare(prescriptionSelect + " WHERE p.appointment_id = ?")
       .get(appointmentId) as Prescription | undefined;
     if (current && current.status !== "draft") {
       throw new AppError("Only an unapproved draft can be edited.", 409);
     }
-    if (body.revision !== (current?.revision ?? 0)) {
+    if (revision !== (current?.revision ?? 0)) {
       throw new AppError("The draft changed. Reopen the consultation before editing again.", 409);
     }
-    if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 20) {
+    return current;
+  }
+
+  function draftItems(values: unknown): Omit<Item, "id">[] {
+    if (!Array.isArray(values) || values.length === 0 || values.length > 20) {
       throw new AppError("Enter between 1 and 20 medicine lines.", 400);
     }
-    const items = body.items.map((value: unknown) => {
+    return values.map((value: unknown) => {
       const raw = object(value);
       const item = {
         medicineId: field(raw.medicineId, "Medicine"),
@@ -215,6 +221,22 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
       validateItem(item, getMedicine(item.medicineId));
       return item;
     });
+  }
+
+  function insertDraftItems(id: string, items: Omit<Item, "id">[]) {
+    const insert = db.prepare(
+      "INSERT INTO prescription_items (id, prescription_id, medicine_id, dosage, frequency, food_instructions, duration, quantity) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (const item of items) {
+      insert.run(randomUUID(), id, item.medicineId, item.dosage, item.frequency, item.food, item.duration, item.quantity);
+    }
+  }
+
+  const saveDraft = db.transaction((appointmentId: string, body: Record<string, unknown>) => {
+    requireDraftAppointment(appointmentId, body.doctorId);
+    const current = editableDraft(appointmentId, body.revision);
+    const items = draftItems(body.items);
     const advice = field(body.advice ?? "", "Precautions and advice", 2000, true);
     const tests = field(body.tests ?? "", "Recommended tests", 2000, true);
     const id = current?.id ?? randomUUID();
@@ -226,13 +248,7 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
       db.prepare("INSERT INTO prescriptions (id, appointment_id, advice, recommended_tests) VALUES (?, ?, ?, ?)")
         .run(id, appointmentId, advice, tests);
     }
-    const insert = db.prepare(
-      "INSERT INTO prescription_items (id, prescription_id, medicine_id, dosage, frequency, food_instructions, duration, quantity) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    );
-    for (const item of items) {
-      insert.run(randomUUID(), id, item.medicineId, item.dosage, item.frequency, item.food, item.duration, item.quantity);
-    }
+    insertDraftItems(id, items);
     return { ...getPrescription(id), items: itemsFor(id) };
   });
   router.put("/appointments/:id/prescription", (request, response) => {
@@ -302,7 +318,7 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
     response.json({ substitution: requestSubstitution.immediate(request.params.id, request.params.itemId, object(request.body)) });
   });
 
-  const decideSubstitution = db.transaction((id: string, body: Record<string, unknown>) => {
+  function pendingSubstitution(id: string, body: Record<string, unknown>) {
     const request = db.prepare(substitutionSelect + " WHERE s.id = ?").get(id) as Substitution | undefined;
     if (!request) throw new AppError("Substitution request was not found.", 404);
     requireDoctor(request.doctorId, body.doctorId);
@@ -312,25 +328,31 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
     if (request.status !== "pending" || body.medicineId !== request.proposedMedicineId) {
       throw new AppError("Review the pending request and its exact proposed medicine.", 409);
     }
-    const prescription = getPrescription(request.prescriptionId);
-    requireApproved(prescription);
-    if (body.decision === "approved") {
-      const item = itemsFor(prescription.id).find((line) => line.id === request.itemId);
-      const proposed = getMedicine(request.proposedMedicineId);
-      if (!item || item.medicineId !== request.originalMedicineId ||
-          !matchingMedicine(getMedicine(item.medicineId), proposed) || proposed.qty < item.quantity) {
-        throw new AppError("The proposed medicine is no longer eligible.", 409);
-      }
+    return { request, decision: body.decision };
+  }
+
+  function requireEligibleSubstitution(request: Substitution) {
+    const item = itemsFor(request.prescriptionId).find((line) => line.id === request.itemId);
+    const proposed = getMedicine(request.proposedMedicineId);
+    if (!item || item.medicineId !== request.originalMedicineId ||
+        !matchingMedicine(getMedicine(item.medicineId), proposed) || proposed.qty < item.quantity) {
+      throw new AppError("The proposed medicine is no longer eligible.", 409);
     }
+  }
+
+  const decideSubstitution = db.transaction((id: string, body: Record<string, unknown>) => {
+    const { request, decision } = pendingSubstitution(id, body);
+    requireApproved(getPrescription(request.prescriptionId));
+    if (decision === "approved") requireEligibleSubstitution(request);
     db.prepare("UPDATE substitution_requests SET status = ?, decided_by_doctor_id = ?, decided_at = " +
-      changedAt + ", updated_at = " + changedAt + " WHERE id = ?").run(body.decision, request.doctorId, id);
+      changedAt + ", updated_at = " + changedAt + " WHERE id = ?").run(decision, request.doctorId, id);
   });
   router.post("/substitutions/:id/decision", (request, response) => {
     decideSubstitution.immediate(request.params.id, object(request.body));
     response.json({ decided: true });
   });
 
-  const dispense = db.transaction((id: string, body: Record<string, unknown>) => {
+  function confirmedDispenseItems(body: Record<string, unknown>) {
     if (body.confirmed !== true || !Array.isArray(body.items)) {
       throw new AppError("Explicitly confirm the medicines to dispense.", 400);
     }
@@ -338,37 +360,52 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
       const item = object(raw);
       return [field(item.id, "Item ID"), field(item.medicineId, "Medicine ID")];
     }));
-    const prescription = getPrescription(id);
-    if (prescription.status === "dispensed") return { alreadyDispensed: true };
-    requireApproved(prescription);
+    return { presented, count: body.items.length };
+  }
+
+  function dispensingItems(id: string, confirmation: ReturnType<typeof confirmedDispenseItems>) {
     const items = itemsFor(id);
-    if (!items.length || presented.size !== items.length || body.items.length !== items.length ||
+    if (!items.length || confirmation.presented.size !== items.length || confirmation.count !== items.length ||
         db.prepare("SELECT 1 FROM dispensing_records WHERE prescription_id = ?").get(id)) {
       throw new AppError("This prescription cannot be dispensed as presented.", 409);
     }
+    return items;
+  }
+
+  function dispensingMedicine(item: Item, doctorId: string, request: Substitution | undefined) {
+    const original = getMedicine(item.medicineId);
+    if (!request) return original;
+
+    const proposed = getMedicine(request.proposedMedicineId);
+    if (request.decidedByDoctorId !== doctorId || request.originalMedicineId !== original.id ||
+        !matchingMedicine(original, proposed)) {
+      throw new AppError("The substitution does not have a valid approval for this item.", 409);
+    }
+    return proposed;
+  }
+
+  function dispensingLines(prescription: Prescription, confirmation: ReturnType<typeof confirmedDispenseItems>) {
+    const items = dispensingItems(prescription.id, confirmation);
     const substitutions = db.prepare(substitutionSelect +
-      " WHERE s.prescription_id = ? AND s.status IN ('pending', 'approved')").all(id) as Substitution[];
+      " WHERE s.prescription_id = ? AND s.status IN ('pending', 'approved')").all(prescription.id) as Substitution[];
     if (substitutions.some((request) => request.status === "pending")) {
       throw new AppError("A substitution is awaiting the doctor's decision.", 409);
     }
-    const quantities = new Map<string, number>();
-    const lines = items.map((item) => {
-      const original = getMedicine(item.medicineId);
+    return items.map((item) => {
       const request = substitutions.find((candidate) => candidate.itemId === item.id);
-      let medicine = original;
-      if (request) {
-        medicine = getMedicine(request.proposedMedicineId);
-        if (request.decidedByDoctorId !== prescription.doctorId || request.originalMedicineId !== original.id ||
-            !matchingMedicine(original, medicine)) {
-          throw new AppError("The substitution does not have a valid approval for this item.", 409);
-        }
-      }
-      if (presented.get(item.id) !== medicine.id) {
+      const medicine = dispensingMedicine(item, prescription.doctorId, request);
+      if (confirmation.presented.get(item.id) !== medicine.id) {
         throw new AppError("The medicine has changed. Review the current prescription and confirm again.", 409);
       }
-      quantities.set(medicine.id, (quantities.get(medicine.id) ?? 0) + item.quantity);
       return { item, medicine };
     });
+  }
+
+  function deductDispensedStock(lines: ReturnType<typeof dispensingLines>) {
+    const quantities = new Map<string, number>();
+    for (const { item, medicine } of lines) {
+      quantities.set(medicine.id, (quantities.get(medicine.id) ?? 0) + item.quantity);
+    }
     const decrement = db.prepare("UPDATE medicines SET quantity_on_hand = quantity_on_hand - ?, updated_at = " +
       changedAt + " WHERE id = ? AND quantity_on_hand >= ?");
     for (const [medicineId, quantity] of quantities) {
@@ -376,6 +413,15 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
         throw new AppError("Insufficient stock. Receive stock or request an eligible substitution before dispensing.", 409);
       }
     }
+  }
+
+  const dispense = db.transaction((id: string, body: Record<string, unknown>) => {
+    const confirmation = confirmedDispenseItems(body);
+    const prescription = getPrescription(id);
+    if (prescription.status === "dispensed") return { alreadyDispensed: true };
+    requireApproved(prescription);
+    const lines = dispensingLines(prescription, confirmation);
+    deductDispensedStock(lines);
     const movement = db.prepare("INSERT INTO inventory_movements (id, medicine_id, movement_type, quantity_change, reason) " +
       "VALUES (?, ?, 'dispense', ?, 'Confirmed demo dispensing')");
     const record = db.prepare("INSERT INTO dispensing_records (id, prescription_id, prescription_item_id, " +
