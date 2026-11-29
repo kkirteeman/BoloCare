@@ -1,4 +1,5 @@
-export type Role = "Reception" | "Doctor" | "Pharmacy" | "Pharmacy Only";
+export type Role = "Reception" | "Doctor" | "Pharmacy";
+
 export type Patient = {
   id: string;
   name: string;
@@ -9,108 +10,81 @@ export type Patient = {
   session: string;
   status: string;
 };
-export type Medicine = { name: string; salt: string; strength: string; form: string; qty: number };
+
+export type Medicine = {
+  id: string;
+  name: string;
+  salt: string;
+  strength: string;
+  form: string;
+  qty: number;
+  reorderLevel: number;
+};
+
 export type RxItem = {
-  medicine: string;
+  medicineId: string;
   dosage: string;
   frequency: string;
   food: string;
   duration: string;
   quantity: number;
 };
+
 export type Prescription = {
-  patientId: string;
-  items: RxItem[];
+  id: string;
+  appointmentId: string;
+  doctorId: string;
+  status: "draft" | "approved" | "partially_dispensed" | "dispensed" | "cancelled";
+  revision: number;
+  items: (RxItem & { id: string })[];
   advice: string;
   tests: string;
-  status: string;
-  substitution?: "pending" | "approved" | "rejected";
 };
-export type Store = {
-  patients: Patient[];
+
+export type Substitution = {
+  id: string;
+  prescriptionId: string;
+  itemId: string;
+  originalMedicineId: string;
+  proposedMedicineId: string;
+  doctorId: string;
+  status: "pending" | "approved" | "rejected";
+};
+
+export type Workflow = {
   medicines: Medicine[];
   prescriptions: Prescription[];
-  supplies: { id: string; medicine: string; quantity: number; status: string }[];
-  registered: number;
+  substitutions: Substitution[];
+  supplies: { id: string; medicineId: string; quantity: number; status: string }[];
+  resetEnabled: boolean;
 };
-export const initialStore: Store = {
-  registered: 18,
-  patients: [
-    {
-      id: "BC-1024",
-      name: "Ananya Patel",
-      phone: "9000000101",
-      age: 28,
-      sex: "Female",
-      doctor: "Dr. Meera Joshi",
-      session: "9 AM–1 PM",
-      status: "In consultation",
-    },
-    {
-      id: "BC-1025",
-      name: "Vikram Singh",
-      phone: "9000000102",
-      age: 45,
-      sex: "Male",
-      doctor: "Dr. Amit Sharma",
-      session: "1 PM–6 PM",
-      status: "Waiting",
-    },
-    {
-      id: "BC-1026",
-      name: "Priya Mehta",
-      phone: "9000000103",
-      age: 32,
-      sex: "Female",
-      doctor: "Dr. Meera Joshi",
-      session: "1 PM–6 PM",
-      status: "Confirmed",
-    },
-    {
-      id: "BC-1027",
-      name: "Arjun Nair",
-      phone: "9000000104",
-      age: 56,
-      sex: "Male",
-      doctor: "Dr. Amit Sharma",
-      session: "1 PM–6 PM",
-      status: "Waiting",
-    },
-    {
-      id: "BC-1028",
-      name: "Sneha Reddy",
-      phone: "9000000105",
-      age: 24,
-      sex: "Female",
-      doctor: "Dr. Meera Joshi",
-      session: "1 PM–6 PM",
-      status: "Confirmed",
-    },
-  ],
-  medicines: [
-    { name: "Crocin 500", salt: "Paracetamol", strength: "500 mg", form: "Tablet", qty: 0 },
-    { name: "Calpol 500", salt: "Paracetamol", strength: "500 mg", form: "Tablet", qty: 40 },
-    { name: "Cetzine", salt: "Cetirizine", strength: "10 mg", form: "Tablet", qty: 80 },
-    { name: "Zosert 50", salt: "Sertraline", strength: "50 mg", form: "Tablet", qty: 30 },
-  ],
+
+export const emptyWorkflow: Workflow = {
+  medicines: [],
   prescriptions: [],
+  substitutions: [],
   supplies: [],
+  resetEnabled: false,
 };
-export const rahul: Patient = {
-  id: "BC-1029",
-  name: "Rahul Verma",
-  phone: "9000000106",
-  age: 34,
-  sex: "Male",
-  doctor: "Dr. Amit Sharma",
-  session: "1 PM–6 PM",
-  status: "Confirmed",
+
+export const blankPatient: Patient = {
+  id: "",
+  name: "",
+  phone: "",
+  age: 0,
+  sex: "",
+  doctor: "",
+  session: "",
+  status: "Registered",
 };
+
 export const blankItem: RxItem = {
-  medicine: "Crocin 500",
-  dosage: "1 tablet",
-  frequency: "Twice daily",
-  food: "After food",
-  duration: "5 days",
-  quantity: 10,
+  medicineId: "",
+  dosage: "",
+  frequency: "",
+  food: "",
+  duration: "",
+  quantity: 0,
 };
+
+export const frequencies = ["Once daily", "Twice daily", "Three times daily", "Four times daily"];

@@ -1,24 +1,26 @@
 import cors from "cors";
-import express, { type Express } from "express";
+import express, { type Express, type Request } from "express";
 import { AppError, errorHandler, notFoundHandler } from "./errors";
 import type { SqliteDatabase } from "./db";
 import { createRoutes } from "./routes";
+import { createWorkflowRoutes } from "./workflow";
 
 export function createApp(
   db: SqliteDatabase,
   allowedOrigins: string[],
+  resetEnabled = false,
 ): Express {
   const app = express();
 
   app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin || allowedOrigins.includes(origin)) {
-          callback(null, true);
-          return;
-        }
-        callback(new AppError("Origin is not allowed by CORS.", 403));
-      },
+    cors<Request>((request, callback) => {
+      const origin = request.get("Origin");
+      const sameOrigin = `${request.protocol}://${request.get("Host")}`;
+      if (!origin || origin === sameOrigin || allowedOrigins.includes(origin)) {
+        callback(null, { origin: origin ?? false });
+        return;
+      }
+      callback(new AppError("Origin is not allowed by CORS.", 403));
     }),
   );
   app.use(express.json({ limit: "1mb" }));
@@ -33,6 +35,7 @@ export function createApp(
   });
 
   app.use("/api", createRoutes(db));
+  app.use("/api", createWorkflowRoutes(db, resetEnabled));
   app.use(notFoundHandler);
   app.use(errorHandler);
   return app;

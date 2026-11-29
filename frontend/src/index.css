@@ -326,6 +326,28 @@ nav {
   align-items: center;
   gap: 18px;
 }
+.workspace-roles {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f7faf8;
+}
+.workspace-roles button {
+  padding: 6px 10px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #52665e;
+}
+.workspace-roles button:hover {
+  background: #eef5f0;
+}
+.workspace-roles button[aria-pressed="true"] {
+  background: #e4f2ec;
+  color: var(--dark-teal);
+}
 .role-selector {
   border: 1px solid #e5ebe7;
   border-radius: 6px;
@@ -346,27 +368,6 @@ nav {
   height: 20px;
   width: 1px;
   background: #e9eeeb;
-}
-.language-selector {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 10px;
-  color: #7c8a83;
-}
-.language-selector select {
-  background: transparent;
-  max-width: 75px;
-}
-.mic-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 10px;
-  color: #468367;
-}
-.mic-status.is-muted {
-  color: #b57965;
 }
 .notification-button {
   position: relative;
@@ -542,10 +543,48 @@ h1 {
   font-weight: 700;
   letter-spacing: -0.3px;
 }
-.assistant-title p {
-  font-size: 9px;
-  color: #99a59c;
+.dictation-instructions {
+  margin-top: 12px;
+  color: #526b5c;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.dictation-instructions kbd {
+  font: inherit;
+  font-weight: 650;
+  padding: 0 3px;
+  border: 1px solid #dce8de;
+  border-radius: 4px;
+  background: #fff;
+}
+.voice-booking {
+  margin-top: 14px;
+  padding: 13px;
+  border: 1px solid #dce8de;
+  border-radius: 8px;
+  background: #f1f8f3;
+  color: #3f6152;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.voice-booking h3 {
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 750;
+  color: #24433b;
+}
+.voice-booking p + p {
   margin-top: 3px;
+}
+.voice-booking-details {
+  color: #24433b;
+}
+.voice-booking-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 10px;
 }
 .badge {
   display: inline-flex;
@@ -585,129 +624,12 @@ h1 {
   background: #fcefeb;
   color: #c37867;
 }
-.mic-zone {
-  height: 164px;
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-top: 2px;
-}
-.mic-orbit,
-.mic-halo {
-  position: absolute;
-  border-radius: 50%;
-  pointer-events: none;
-}
-.orbit-outer {
-  width: 160px;
-  height: 160px;
-  border: 1px solid #e4eee4;
-}
-.orbit-inner {
-  width: 131px;
-  height: 131px;
-  border: 1px solid #dceade;
-}
-.mic-halo {
-  width: 106px;
-  height: 106px;
-  background: #e5f1e5;
-  border: 5px solid #f0f6eb;
-  box-shadow: 0 0 25px #b4d5b615;
-}
-.main-mic {
-  position: relative;
-  background: #118776;
-  background: linear-gradient(150deg, #199a83, #067562);
-  border-radius: 50%;
-  width: 80px;
-  height: 80px;
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #0d8a73;
-  box-shadow:
-    0 6px 14px #076b6020,
-    inset 0 1px 1px #ffffff35;
-}
-.main-mic:hover {
-  transform: scale(1.04);
-}
-.main-mic.muted {
-  background: #94a69f;
-  border-color: #94a69f;
-}
-.orbit-spark {
-  position: absolute;
-  width: 4px;
-  height: 4px;
-  background: #c7d9bc;
-  border-radius: 50%;
-}
-.spark-one {
-  top: 25px;
-  left: calc(50% - 80px);
-  width: 3px;
-  height: 3px;
-}
-.spark-two {
-  top: 45px;
-  left: calc(50% + 94px);
-}
-.spark-three {
-  bottom: 22px;
-  left: calc(50% + 62px);
-  width: 3px;
-  height: 3px;
-}
-.listening .orbit-inner {
-  animation: ripple 1.5s infinite;
-}
-.listening .orbit-outer {
-  animation: ripple 1.5s 0.4s infinite;
-}
-.listening .main-mic {
-  animation: micPulse 1.5s infinite;
-}
-@keyframes ripple {
-  0% {
-    transform: scale(0.85);
-    opacity: 1;
-  }
-  100% {
-    transform: scale(1.2);
-    opacity: 0.1;
-  }
-}
-@keyframes micPulse {
-  50% {
-    box-shadow: 0 0 30px #138f7c50;
-  }
-}
-.mic-caption {
-  text-align: center;
-  margin-top: 2px;
-}
-.mic-caption h3 {
-  font-weight: 600;
-  font-size: 14px;
-  letter-spacing: -0.3px;
-}
-.mic-caption p {
-  margin-top: 7px;
-  font-size: 10px;
-  color: #9aa79d;
-}
 .suggestion-label {
-  margin-top: 24px;
+  margin-top: 14px;
   margin-bottom: 8px;
-  text-align: center;
-  color: #a2afa4;
-  font-size: 7px;
-  font-weight: 500;
-  letter-spacing: 1.4px;
+  color: #6f8475;
+  font-size: 10px;
+  font-weight: 600;
 }
 .prompt-chip {
   border: 1px solid #e3ece2;
@@ -720,7 +642,7 @@ h1 {
   justify-content: center;
   gap: 8px;
   max-width: 100%;
-  align-self: center;
+  align-self: flex-start;
   font-size: 9px;
 }
 .prompt-chip span {
@@ -738,7 +660,7 @@ h1 {
   background: #fff;
   border: 1px solid #e3eae2;
   border-radius: 8px;
-  margin-top: 22px;
+  margin-top: 12px;
   padding: 12px 12px 8px;
   box-shadow: 0 2px 4px #1b392205;
 }
@@ -748,10 +670,10 @@ h1 {
 .voice-input textarea {
   resize: vertical;
   width: 100%;
-  font-size: 10px;
+  font-size: 13px;
   color: #597566;
-  min-height: 26px;
-  max-height: 100px;
+  min-height: 68px;
+  max-height: 220px;
   border: none;
   box-shadow: none;
   background: transparent;
@@ -762,41 +684,23 @@ h1 {
 }
 .input-actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 3px;
-}
-.input-actions > span {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: #a4afa6;
-  font-size: 8px;
+  justify-content: flex-end;
+  margin-top: 4px;
 }
 .input-actions > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  min-height: 32px;
+  border-radius: 5px;
   background: #0d8773;
   color: #fff;
-  width: 28px;
-  height: 27px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 650;
 }
 .input-actions > button:disabled {
   background: #9cbcaf;
-}
-.voice-footer {
-  margin-top: auto;
-  padding-top: 12px;
-  text-align: center;
-}
-.voice-footer span {
-  font-size: 8px;
-  color: #99a79b;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 .assistant-reply {
   display: flex;
@@ -817,12 +721,6 @@ h1 {
 .assistant-reply.error {
   color: #ac6b57;
   background: #fff4ed;
-}
-.assistant-reply button {
-  display: block;
-  margin-top: 6px;
-  text-decoration: underline;
-  font-weight: 600;
 }
 .right-column {
   display: flex;
@@ -1945,9 +1843,6 @@ label textarea {
   .voice-card {
     padding: 25px 28px 16px;
   }
-  .mic-zone {
-    height: 185px;
-  }
   .quick-actions {
     padding: 25px;
   }
@@ -2112,8 +2007,7 @@ label textarea {
     gap: 10px;
   }
   .breadcrumb,
-  .header-divider,
-  .mic-status > span {
+  .header-divider {
     display: none;
   }
   .topbar {
@@ -2288,9 +2182,6 @@ label textarea {
   .assistant-title h2 {
     font-size: 12px;
   }
-  .assistant-title p {
-    font-size: 8px;
-  }
   .voice-top {
     gap: 6px;
   }
@@ -2304,32 +2195,21 @@ label textarea {
   .voice-card {
     padding: 17px 13px 12px;
   }
-  .mic-caption h3 {
-    font-size: 12px;
-  }
-  .mic-caption p {
-    font-size: 9px;
-  }
   .prompt-chip {
     font-size: 8px;
     width: 100%;
   }
-  .voice-footer span {
-    font-size: 7px;
-  }
   .topbar-actions {
     gap: 9px;
   }
-  .topbar-actions > .avatar,
-  .language-selector > svg {
+  .workspace-roles button {
+    padding-inline: 6px;
+  }
+  .topbar-actions > .avatar {
     display: none;
   }
   .role-selector {
     padding: 7px;
-  }
-  .language-selector select {
-    font-size: 9px;
-    width: 57px;
   }
   .role-selector select {
     font-size: 10px;
@@ -2408,8 +2288,7 @@ label textarea {
 .sidebar-user small,
 .voice-tip p,
 .help-link,
-.breadcrumb,
-.language-selector {
+.breadcrumb {
   color: #697c72;
 }
 .eyebrow,
@@ -2423,13 +2302,6 @@ label textarea {
 }
 .stat-card small.positive {
   color: #46815f;
-}
-.assistant-title p,
-.mic-caption p,
-.suggestion-label,
-.voice-footer span,
-.input-actions > span {
-  color: #6f8475;
 }
 .prompt-chip {
   color: #627e59;
@@ -2541,7 +2413,6 @@ label textarea::placeholder {
   font-size: 10px;
 }
 .section-heading p,
-.assistant-title p,
 .action-list small,
 .journey-card > p {
   font-size: 10px;
@@ -2574,7 +2445,6 @@ td {
   font-size: 9px;
 }
 .session-text,
-.voice-input textarea,
 .prompt-chip {
   font-size: 10px;
 }

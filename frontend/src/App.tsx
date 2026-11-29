@@ -1,57 +1,140 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { Icon } from "./icons";
 import {
+  normalizeDoctorName,
+  parseBookingCommand,
+  parsePharmacyCommand,
+  parsePrescriptionCommand,
+  prescriptionQuantity,
+} from "./commands";
+import {
   blankItem,
-  initialStore,
-  rahul,
+  blankPatient,
+  emptyWorkflow,
+  frequencies,
   type Patient,
-  type Prescription,
   type Role,
   type RxItem,
-  type Store,
+  type Prescription,
+  type Substitution,
 } from "./data";
 import {
+  approvePrescription,
+  cancelAppointment,
+  confirmStockReceipt,
   createAppointment,
+  createStockRequest,
+  deletePrescriptionDraft,
+  dispensePrescription,
   getClinicDate,
+  getPatientDirectory,
+  getWorkflow,
   listAppointments,
   listDoctors,
   listPatients,
-  loadStore,
+  proposeSubstitution,
   registerPatient,
-  saveStore,
+  rescheduleAppointment,
+  resetDemo,
+  savePrescriptionDraft,
+  submitSubstitutionDecision,
+  updatePatient,
   type ApiAppointment,
   type ApiDoctor,
   type ApiPatient,
+  type ApiSession,
+  type PatientInput,
 } from "./api";
 
 type VoiceState =
   | "Ready"
-  | "Listening"
-  | "Transcribing"
   | "Processing"
   | "Needs clarification"
   | "Confirmation required"
   | "Successful action"
   | "Error";
-type Modal = "register" | "booking" | "invoice" | "help" | "notifications" | "stock" | null;
-const roles: Role[] = ["Reception", "Doctor", "Pharmacy", "Pharmacy Only"];
+type Modal =
+  | "register"
+  | "edit-patient"
+  | "booking"
+  | "invoice"
+  | "help"
+  | "notifications"
+  | "stock"
+  | "reset"
+  | null;
+type DispenseLine = { id: string; medicineId: string; name: string; quantity: number };
+type VoiceBookingReview = {
+  kind: "review";
+  patient: PatientInput;
+  existing?: ApiPatient;
+  doctor: ApiDoctor;
+  date: string;
+  session: ApiSession;
+  note: string;
+};
+type VoiceBooking = VoiceBookingReview | { kind: "booked"; appointment: ApiAppointment };
+type Confirmation =
+  | { kind: "approve"; prescription: Prescription }
+  | { kind: "dispense"; prescriptionId: string; items: DispenseLine[] };
+const roles: Role[] = ["Reception", "Doctor", "Pharmacy"];
 type ReceptionRow = Patient & {
   patientId: string;
   displayId: string;
+  updatedAt: string;
   appointmentDate?: string;
+  prescriptionStatus?: Prescription["status"] | null;
 };
-function isReceptionRow(patient: Patient | ReceptionRow): patient is ReceptionRow {
-  return "patientId" in patient;
+
+function missingPatientDetails(patient: PatientInput): string[] {
+  const nameLength = patient.name.trim().length;
+  return [
+    (!nameLength || nameLength > 120) && "full name",
+    !/^\d{10}$/.test(patient.phone) && "10-digit phone number",
+    (!Number.isInteger(patient.age) || patient.age < 1 || patient.age > 120) && "age (1–120)",
+    !["Male", "Female", "Other"].includes(patient.sex) && "sex",
+  ].filter((field): field is string => Boolean(field));
+}
+
+function isBookingConfirmation(transcript: string): boolean {
+  return /^confirm\s+booking[.!?]*$/i.test(transcript.trim());
+}
+
+function samePatientDetails(record: ApiPatient, input: PatientInput): boolean {
+  return (
+    record.phone === input.phone &&
+    record.name.toLowerCase() === input.name.trim().toLowerCase() &&
+    record.age === input.age &&
+    record.sex === input.sex
+  );
+}
+
+function appointmentDay(date: string): string {
+  const when = new Date(`${date}T12:00:00Z`).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  });
+  if (date === getClinicDate()) return `Today · ${when}`;
+  if (date === getClinicDate(1)) return `Tomorrow · ${when}`;
+  return when;
+}
+function statusLabel(status: string) {
+  return status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ");
 }
 function patientDisplayId(id: string): string {
-  const suffix = id.replace(/[^a-z\d]/gi, "").slice(-6).toUpperCase();
+  const suffix = id
+    .replace(/[^a-z\d]/gi, "")
+    .slice(-6)
+    .toUpperCase();
   return `BC-${suffix}`;
 }
 function preferredSession(doctor?: ApiDoctor) {
   return (
-    doctor?.availableSessions.find((session) => session.code === "afternoon" && session.available) ||
-    doctor?.availableSessions.find((session) => session.available) ||
-    doctor?.availableSessions[0]
+    doctor?.availableSessions.find(
+      (session) => session.code === "afternoon" && session.available,
+    ) || doctor?.availableSessions.find((session) => session.available)
   );
 }
 function receptionPatient(patient: ApiPatient): ReceptionRow {
@@ -82,6 +165,7 @@ function receptionAppointment(appointment: ApiAppointment): ReceptionRow {
     patientId: appointment.patientId,
     displayId: patientDisplayId(appointment.patientId),
     appointmentDate: appointment.scheduledAt.slice(0, 10),
+    prescriptionStatus: appointment.prescriptionStatus,
   };
 }
 function errorMessage(error: unknown): string {
@@ -159,23 +243,34 @@ function Button({
 export default function App() {
   const [role, setRole] = useState<Role>("Reception");
   const [tab, setTab] = useState("Overview");
-  const [store, setStore] = useState<Store>(initialStore);
-  const [sync, setSync] = useState("Connecting");
-  const [ready, setReady] = useState(false);
+  const [store, setStore] = useState(emptyWorkflow);
   const [modal, setModal] = useState<Modal>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All appointments");
   const [text, setText] = useState("");
   const [voice, setVoice] = useState<VoiceState>("Ready");
-  const [muted, setMuted] = useState(false);
-  const [language, setLanguage] = useState("English");
   const [reply, setReply] = useState("");
   const [toast, setToast] = useState("");
-  const [selected, setSelected] = useState<Patient | null>(null);
-  const [booking, setBooking] = useState<Patient>({ ...rahul, name: "", phone: "", age: 0 });
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [consultingDoctorId, setConsultingDoctorId] = useState("doctor-sharma");
+  const [queueDate, setQueueDate] = useState(getClinicDate);
+  const [booking, setBooking] = useState<Patient>(blankPatient);
+  const [editingPatient, setEditingPatient] = useState<Pick<ApiPatient, "id" | "updatedAt"> | null>(
+    null,
+  );
+  const [bookingDate, setBookingDate] = useState(getClinicDate);
+  const [datedDoctors, setDatedDoctors] = useState<{ date: string; doctors: ApiDoctor[] } | null>(
+    null,
+  );
+  const [bookingAppointmentId, setBookingAppointmentId] = useState<string | null>(null);
+  const [lastBooked, setLastBooked] = useState<ApiAppointment | null>(null);
+  const [voiceBooking, setVoiceBooking] = useState<VoiceBooking | null>(null);
+  const voiceBookingBusy = useRef(false);
   const [bookingStep, setBookingStep] = useState(0);
   const [formError, setFormError] = useState("");
   const [receptionPatients, setReceptionPatients] = useState<ApiPatient[]>([]);
+  const [patientCount, setPatientCount] = useState(0);
+  const [historyPatient, setHistoryPatient] = useState<Patient | null>(null);
   const [receptionAppointments, setReceptionAppointments] = useState<ApiAppointment[]>([]);
   const [receptionDoctors, setReceptionDoctors] = useState<ApiDoctor[]>([]);
   const [receptionReady, setReceptionReady] = useState(false);
@@ -186,86 +281,107 @@ export default function App() {
   const [bookingDoctorId, setBookingDoctorId] = useState("doctor-sharma");
   const [bookingSaving, setBookingSaving] = useState(false);
   const [rx, setRx] = useState<RxItem[]>([{ ...blankItem }]);
+  const [draftDirty, setDraftDirty] = useState(false);
+  const [draftRevision, setDraftRevision] = useState(0);
   const [advice, setAdvice] = useState("");
   const [tests, setTests] = useState("");
-  const [stockName, setStockName] = useState("Crocin 500");
-  const [stockQty, setStockQty] = useState(100);
-  const [confirmation, setConfirmation] = useState<"approve" | "dispense" | null>(null);
+  const [stockMedicineId, setStockMedicineId] = useState("");
+  const [stockQty, setStockQty] = useState(0);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [resetText, setResetText] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
   const [approvalFilter, setApprovalFilter] = useState(false);
-  const recognition = useRef<any>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const changed = useRef(false);
+  const commandField = useRef<HTMLTextAreaElement>(null);
+  const loadVersion = useRef(0);
+  const searchVersion = useRef(0);
+  const commandVersion = useRef(0);
+  const incompleteVisit = useRef<Extract<
+    NonNullable<ReturnType<typeof parseBookingCommand>>,
+    { kind: "register" }
+  > | null>(null);
+  const [pendingTranscript, setPendingTranscript] = useState<{
+    value: string;
+    version: number;
+  } | null>(null);
+  const busy = useRef(false);
+  const workspace = useRef<{ role: Role; doctorId: string }>({
+    role: "Reception",
+    doctorId: "doctor-sharma",
+  });
+  const reloadReceptionData = useCallback(async () => {
+    const version = ++loadVersion.current;
+    const directoryVersion = ++searchVersion.current;
+    setReceptionLoading(true);
+    try {
+      const current = workspace.current;
+      const [directory, doctors, appointments] = await Promise.all([
+        getPatientDirectory(),
+        listDoctors(),
+        listAppointments(),
+      ]);
+      if (version !== loadVersion.current) return;
+      const assigned = doctors.find((doctor) => doctor.id === current.doctorId) ?? doctors[0];
+      const workflow = await getWorkflow(current.role, assigned?.id ?? current.doctorId);
+      if (version !== loadVersion.current) return;
+      if (directoryVersion === searchVersion.current) {
+        setReceptionPatients(directory.patients);
+        setPatientSearchLoading(false);
+      }
+      setPatientCount(directory.total);
+      setReceptionDoctors(doctors);
+      setReceptionAppointments(appointments);
+      setStore(workflow);
+      setReceptionError("");
+      setReceptionReady(true);
+    } catch (error) {
+      if (version === loadVersion.current) setReceptionError(errorMessage(error));
+    } finally {
+      if (version === loadVersion.current) setReceptionLoading(false);
+    }
+  }, []);
   useEffect(() => {
+    void reloadReceptionData();
+    return () => {
+      loadVersion.current++;
+      searchVersion.current++;
+    };
+  }, [reloadReceptionData]);
+  useEffect(() => {
+    if (role !== "Doctor" || !["Overview", "Patient queue"].includes(tab)) return;
     let active = true;
-    Promise.all([listPatients(), listDoctors(), listAppointments()])
-      .then(([patients, doctors, appointments]) => {
-        if (!active) return;
-        setReceptionPatients(patients);
-        setReceptionDoctors(doctors);
-        setReceptionAppointments(appointments);
-        setReceptionError("");
-        const defaultDoctor = doctors.find((doctor) => doctor.id === "doctor-sharma") || doctors[0];
-        if (defaultDoctor) {
-          setBookingDoctorId(defaultDoctor.id);
-          const defaultSession = preferredSession(defaultDoctor);
-          if (defaultSession) setBooking((current) => ({ ...current, doctor: defaultDoctor.name, session: defaultSession.label }));
-        }
+    let fetching = false;
+    async function refreshQueue() {
+      if (fetching) return;
+      fetching = true;
+      try {
+        const appointments = await listAppointments();
+        if (active) setReceptionAppointments(appointments);
+      } catch {
+        // The next poll retries a temporary connection failure.
+      } finally {
+        fetching = false;
+      }
+    }
+    const timer = window.setInterval(refreshQueue, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [role, tab]);
+  useEffect(() => {
+    if (modal !== "booking" || !bookingDate) return;
+    let active = true;
+    listDoctors(bookingDate)
+      .then((doctors) => {
+        if (active) setDatedDoctors({ date: bookingDate, doctors });
       })
       .catch((error: unknown) => {
-        if (active) setReceptionError(errorMessage(error));
-      })
-      .finally(() => {
-        if (active) {
-          setReceptionLoading(false);
-          setReceptionReady(true);
-        }
+        if (active) setFormError(errorMessage(error));
       });
     return () => {
       active = false;
     };
-  }, []);
-  useEffect(() => {
-    let active = true;
-    loadStore()
-      .then((data) => {
-        if (active) {
-          if (data) setStore(data);
-          setSync("Connected");
-        }
-      })
-      .catch(() => {
-        if (active) {
-          const cached = localStorage.getItem("bolocare-demo");
-          if (cached) {
-            try {
-              setStore(JSON.parse(cached));
-            } catch {
-              /* Ignore an invalid local demo cache. */
-            }
-          }
-          setSync("Local demo");
-        }
-      })
-      .finally(() => {
-        if (active) setReady(true);
-      });
-    return () => {
-      active = false;
-      recognition.current?.abort();
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, []);
-  useEffect(() => {
-    if (!ready || !changed.current) return;
-    localStorage.setItem("bolocare-demo", JSON.stringify(store));
-    const timeout = setTimeout(() => {
-      setSync("Saving");
-      saveStore(store)
-        .then(() => setSync("Connected"))
-        .catch(() => setSync("Local demo"));
-    }, 500);
-    return () => clearTimeout(timeout);
-  }, [store, ready]);
+  }, [modal, bookingDate, receptionAppointments]);
   useEffect(() => {
     if (toast) {
       const t = setTimeout(() => setToast(""), 4500);
@@ -273,29 +389,31 @@ export default function App() {
     }
   }, [toast]);
   useEffect(() => {
-    if (!receptionReady || role !== "Reception" || tab !== "Patients") return;
-    let active = true;
+    if (!receptionReady || role !== "Reception" || tab !== "Patients") {
+      setPatientSearchLoading(false);
+      return;
+    }
+    const version = ++searchVersion.current;
     const timeout = setTimeout(() => {
       setPatientSearchLoading(true);
       listPatients(search)
         .then((patients) => {
-          if (active) {
+          if (version === searchVersion.current) {
             setReceptionPatients(patients);
-            setReceptionError("");
           }
         })
         .catch((error: unknown) => {
-          if (active) setReceptionError(errorMessage(error));
+          if (version === searchVersion.current) setReceptionError(errorMessage(error));
         })
         .finally(() => {
-          if (active) setPatientSearchLoading(false);
+          if (version === searchVersion.current) setPatientSearchLoading(false);
         });
     }, 250);
     return () => {
-      active = false;
+      searchVersion.current++;
       clearTimeout(timeout);
     };
-  }, [search, tab, role, receptionReady]);
+  }, [search, tab, role, receptionReady, patientCount]);
   useEffect(() => {
     if (!modal && !confirmation) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -308,7 +426,7 @@ export default function App() {
       );
     (dialog?.querySelector<HTMLElement>("input, select, textarea") || focusable()[0])?.focus();
     function handleKey(event: KeyboardEvent) {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !busy.current && !bookingSaving) {
         setModal(null);
         setConfirmation(null);
       }
@@ -329,74 +447,76 @@ export default function App() {
       document.removeEventListener("keydown", handleKey);
       previous?.focus();
     };
-  }, [modal, confirmation]);
-  function update(updater: (s: Store) => Store) {
-    changed.current = true;
-    setStore(updater);
-  }
-  async function reloadReceptionData() {
-    setReceptionLoading(true);
-    try {
-      const [patients, doctors, appointments] = await Promise.all([
-        listPatients(),
-        listDoctors(),
-        listAppointments(),
-      ]);
-      setReceptionPatients(patients);
-      setReceptionDoctors(doctors);
-      setReceptionAppointments(appointments);
-      setReceptionError("");
-      const defaultDoctor = doctors.find((doctor) => doctor.id === "doctor-sharma") || doctors[0];
-      if (defaultDoctor) {
-        setBookingDoctorId(defaultDoctor.id);
-        const defaultSession = preferredSession(defaultDoctor);
-        setBooking((current) => ({
-          ...current,
-          doctor: defaultDoctor.name,
-          session: defaultSession?.label || "",
-        }));
-      }
-    } catch (error) {
-      setReceptionError(errorMessage(error));
-    } finally {
-      setReceptionLoading(false);
-      setReceptionReady(true);
-    }
-  }
+  }, [modal, confirmation, bookingSaving]);
+  useEffect(() => {
+    commandField.current?.focus({ preventScroll: true });
+  }, [role]);
+
   function switchRole(next: Role) {
-    recognition.current?.abort();
-    if (timer.current) clearTimeout(timer.current);
+    incompleteVisit.current = null;
+    commandVersion.current++;
+    setVoiceBooking(null);
+    workspace.current = { ...workspace.current, role: next };
+    setStore((current) => ({ ...emptyWorkflow, resetEnabled: current.resetEnabled }));
     setRole(next);
     setTab("Overview");
     setSearch("");
     setFilter("All appointments");
-    setSelected(null);
+    setSelectedId(null);
+    setHistoryPatient(null);
     setReply("");
     setText("");
     setVoice("Ready");
     setApprovalFilter(false);
     setConfirmation(null);
+    setFormError("");
+    void reloadReceptionData();
   }
   function navigate(next: string) {
+    incompleteVisit.current = null;
     setTab(next);
     setSearch("");
-    setSelected(null);
+    commandVersion.current++;
+    setVoiceBooking(null);
+    if (voice === "Processing") setVoice("Ready");
+    setSelectedId(null);
+    setHistoryPatient(null);
+    setFormError("");
     setApprovalFilter(false);
     if (next === "Patients" || next === "Appointments") setFilter("All appointments");
   }
   const isReception = role === "Reception";
   const isDoctor = role === "Doctor";
-  const isPharmacy = role === "Pharmacy" || role === "Pharmacy Only";
-  const rahulPatient = store.patients.find((p) => p.name === "Rahul Verma");
-  const pendingRx = store.prescriptions.filter((p) => p.status === "Approved");
-  const substitutions = store.prescriptions.filter((p) => p.substitution === "pending");
-  const activeRx = selected
-    ? store.prescriptions.find((p) => p.patientId === selected.id)
-    : undefined;
-  const booked = !!rahulPatient;
-  const prescribed = store.prescriptions.some((p) => p.patientId === rahulPatient?.id);
-  const dispensed = store.prescriptions.some(
-    (p) => p.patientId === rahulPatient?.id && p.status === "Dispensed",
+  const isPharmacy = role === "Pharmacy";
+  const selectedAppointment = receptionAppointments.find((a) => a.id === selectedId);
+  const selected = selectedAppointment && receptionAppointment(selectedAppointment);
+  const doctorId = receptionDoctors.some((doctor) => doctor.id === consultingDoctorId)
+    ? consultingDoctorId
+    : (receptionDoctors[0]?.id ?? consultingDoctorId);
+  const doctorQueue = receptionAppointments
+    .filter(
+      (appointment) =>
+        appointment.doctorId === doctorId &&
+        appointment.scheduledAt.slice(0, 10) === queueDate &&
+        !["cancelled", "completed"].includes(appointment.status),
+    )
+    .sort(
+      (left, right) =>
+        left.scheduledAt.localeCompare(right.scheduledAt) ||
+        left.createdAt.localeCompare(right.createdAt),
+    )
+    .map(receptionAppointment);
+  const pendingRx = store.prescriptions.filter((p) => p.status === "approved");
+  const doctorSubstitutions = store.substitutions.filter(
+    (request) => request.doctorId === doctorId,
+  );
+  const substitutions = doctorSubstitutions.filter((request) => request.status === "pending");
+  const activeRx = store.prescriptions.find((p) => p.appointmentId === selectedId);
+  const editingLocked = !!activeRx && activeRx.status !== "draft";
+  const visiblePrescriptions = store.prescriptions.filter((p) =>
+    isDoctor
+      ? p.doctorId === doctorId && p.status !== "cancelled"
+      : ["approved", "partially_dispensed", "dispensed"].includes(p.status),
   );
   const navItems = isReception
     ? [
@@ -417,46 +537,154 @@ export default function App() {
           ["Prescriptions", "file"],
           ["Supply requests", "pill"],
         ];
+  const bookingDoctors =
+    datedDoctors?.date === bookingDate
+      ? datedDoctors.doctors
+      : bookingDate === getClinicDate()
+        ? receptionDoctors
+        : [];
+  const selectedBookingDoctor = bookingDoctors.find((doctor) => doctor.id === bookingDoctorId);
+  const chosenSession = selectedBookingDoctor?.availableSessions.find(
+    (session) => session.label === booking.session,
+  );
   const defaultBookingDoctor =
-    receptionDoctors.find((doctor) => doctor.id === bookingDoctorId) ||
-    receptionDoctors.find((doctor) => doctor.id === "doctor-sharma") ||
-    receptionDoctors[0];
-  const selectedBookingDoctor = receptionDoctors.find((doctor) => doctor.id === bookingDoctorId);
-  function startBooking(patient?: Patient, patientId?: string) {
+    receptionDoctors.find((doctor) => doctor.id === "doctor-sharma") || receptionDoctors[0];
+
+  function openDoctorQueue(appointment: ApiAppointment) {
+    setModal(null);
+    setConsultingDoctorId(appointment.doctorId);
+    workspace.current = { ...workspace.current, doctorId: appointment.doctorId };
+    setQueueDate(appointment.scheduledAt.slice(0, 10));
+    switchRole("Doctor");
+    setTab("Patient queue");
+  }
+
+  const confirmVoiceBooking = useCallback(
+    async (review: VoiceBookingReview) => {
+      if (voiceBookingBusy.current) return;
+      voiceBookingBusy.current = true;
+      commandVersion.current++;
+      setBookingSaving(true);
+      setText("");
+      setVoice("Processing");
+      setReply("");
+      try {
+        const { appointment } = await createAppointment({
+          patientId: review.existing?.id,
+          patient: review.patient,
+          doctorId: review.doctor.id,
+          date: review.date,
+          session: review.session.code,
+        });
+        setReceptionAppointments((current) => [
+          appointment,
+          ...current.filter((entry) => entry.id !== appointment.id),
+        ]);
+        setVoiceBooking({ kind: "booked", appointment });
+        setVoice("Successful action");
+        await reloadReceptionData();
+      } catch (error) {
+        setVoice("Error");
+        setReply(errorMessage(error));
+      } finally {
+        voiceBookingBusy.current = false;
+        setBookingSaving(false);
+        commandField.current?.focus({ preventScroll: true });
+      }
+    },
+    [reloadReceptionData],
+  );
+
+  function startBooking(
+    patient?: Patient,
+    patientId?: string,
+    appointment?: ApiAppointment,
+    schedule?: { doctor: ApiDoctor; date: string; session?: string },
+  ) {
+    setVoiceBooking(null);
     const selectedDoctor =
-        (patient && receptionDoctors.find((doctor) => doctor.name === patient.doctor)) ||
-        defaultBookingDoctor;
-    const availableSession = preferredSession(selectedDoctor);
-    setBooking(
-      patient
-        ? { ...patient, id: patientId || patient.id }
-        : {
-            ...rahul,
-            id: "",
-            name: "",
-            phone: "",
-            age: 0,
-            doctor: selectedDoctor?.name || "",
-            session: availableSession?.label || "",
-            status: "Registered",
-          },
+      schedule?.doctor ||
+      receptionDoctors.find((doctor) => doctor.id === appointment?.doctorId) ||
+      defaultBookingDoctor;
+    setBookingDate(
+      schedule?.date ??
+        (appointment
+          ? [appointment.scheduledAt.slice(0, 10), getClinicDate()].sort().at(-1)!
+          : getClinicDate()),
     );
+    setBooking({
+      ...(patient ?? blankPatient),
+      id: patientId || patient?.id || "",
+      doctor: selectedDoctor?.name ?? "",
+      session:
+        schedule?.session ?? appointment?.session ?? preferredSession(selectedDoctor)?.label ?? "",
+    });
+    setBookingAppointmentId(appointment?.id ?? null);
     setBookingPatientId(patientId || patient?.id || "");
-    if (selectedDoctor) setBookingDoctorId(selectedDoctor.id);
+    setBookingDoctorId(selectedDoctor?.id ?? "");
     setBookingStep(0);
     setFormError("");
     setModal("booking");
   }
-  async function registerPatientAndContinue() {
-    if (
-      !booking.name.trim() ||
-      !/^\d{10}$/.test(booking.phone) ||
-      booking.age < 1 ||
-      booking.age > 120
-    ) {
-      setFormError("Enter a full name, a 10-digit phone number, and an age between 1 and 120.");
-      return;
+
+  function validBookingPatient() {
+    if (missingPatientDetails(booking).length === 0) return true;
+    setFormError(
+      "Enter a full name, a 10-digit phone number, a whole-number age from 1 to 120, and sex.",
+    );
+    return false;
+  }
+
+  function openPatientEditor(patient: ReceptionRow) {
+    setEditingPatient({ id: patient.patientId, updatedAt: patient.updatedAt });
+    setBooking({ ...patient, id: patient.patientId });
+    setBookingAppointmentId(null);
+    setBookingStep(0);
+    setFormError("");
+    setModal("edit-patient");
+  }
+
+  async function savePatientEdit() {
+    if (!editingPatient || bookingSaving || !validBookingPatient()) return;
+    setBookingSaving(true);
+    setFormError("");
+    try {
+      const { patient } = await updatePatient(
+        editingPatient.id,
+        {
+          name: booking.name,
+          phone: booking.phone,
+          age: booking.age,
+          sex: booking.sex,
+        },
+        editingPatient.updatedAt,
+      );
+      setReceptionPatients((records) =>
+        records.map((record) => (record.id === patient.id ? patient : record)),
+      );
+      setReceptionAppointments((records) =>
+        records.map((record) =>
+          record.patientId === patient.id ? { ...record, patient } : record,
+        ),
+      );
+      setSearch("");
+      setModal(null);
+      setToast("Patient details updated.");
+      setVoiceBooking((current) =>
+        current?.kind === "booked" && current.appointment.patientId === patient.id
+          ? { kind: "booked", appointment: { ...current.appointment, patient } }
+          : current,
+      );
+      await reloadReceptionData();
+    } catch (error) {
+      setFormError(errorMessage(error));
+      await reloadReceptionData();
+    } finally {
+      setBookingSaving(false);
     }
+  }
+  async function registerPatientAndContinue() {
+    if (!validBookingPatient()) return;
 
     setBookingSaving(true);
     setFormError("");
@@ -488,417 +716,635 @@ export default function App() {
           sex: patient.sex,
         }));
         setBookingPatientId(patient.id);
-        setFormError("This phone is already registered. Verify the retrieved patient details, then continue.");
+        setFormError(
+          "This phone is already registered. Verify the retrieved patient details, then continue.",
+        );
         return;
       }
 
-      setBooking((current) => ({
-        ...current,
-        id: patient.id,
-        name: patient.name,
-        phone: patient.phone,
-        age: patient.age,
-        sex: patient.sex,
-      }));
-      setBookingPatientId(patient.id);
-      setToast(result.created ? "Patient registered successfully" : "Existing patient record verified");
-      setModal("booking");
-      setBookingStep(0);
+      startBooking(receptionPatient(patient), patient.id);
+      setToast(
+        result.created ? "Patient registered successfully" : "Existing patient record verified",
+      );
+      await reloadReceptionData();
     } catch (error) {
       setFormError(errorMessage(error));
     } finally {
       setBookingSaving(false);
     }
   }
-  function openConsultation(patient: Patient) {
-    setSelected(patient);
+  function openConsultation(patient: ReceptionRow) {
+    commandVersion.current++;
+    setSelectedId(patient.id);
     setTab("Consultation");
     setConfirmation(null);
-    const existing = store.prescriptions.find((p) => p.patientId === patient.id);
-    setRx(existing?.items.map((i) => ({ ...i })) || [{ ...blankItem }]);
+    setVoice("Ready");
+    setText("");
+    setReply("");
+    setFormError("");
+    const existing = store.prescriptions.find((p) => p.appointmentId === patient.id);
+    setRx(existing?.items.map((item) => ({ ...item })) || [{ ...blankItem }]);
+    setDraftDirty(false);
+    setDraftRevision(existing?.revision ?? 0);
     setAdvice(existing?.advice || "");
     setTests(existing?.tests || "");
+    commandField.current?.focus();
   }
-  function processInput(value = text) {
-    if (!value.trim()) return;
+
+  async function processInput(value = text) {
+    if (
+      !value.trim() ||
+      confirmation ||
+      modal ||
+      actionBusy ||
+      bookingSaving ||
+      voice === "Processing"
+    )
+      return;
+    setPendingTranscript(null);
+    const version = ++commandVersion.current;
+    if (
+      isReception &&
+      (isBookingConfirmation(value) ||
+        (voiceBooking?.kind === "review" &&
+          /^yes(?:,? book (?:it|that))?[.!]?$/i.test(value.trim())))
+    ) {
+      if (voiceBooking?.kind === "review") void confirmVoiceBooking(voiceBooking);
+      else {
+        setVoice("Needs clarification");
+        setReply("Say the appointment request first so there’s a booking to confirm.");
+      }
+      return;
+    }
+    setVoiceBooking(null);
+    const respond = (next: VoiceState, message: string) => {
+      if (version === commandVersion.current) {
+        setVoice(next);
+        setReply(message);
+      }
+    };
     setText(value);
     setVoice("Processing");
     setReply("");
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      if (isReception) {
-        if (/rahul|book|appointment|register/i.test(value)) {
-          if (!/rahul/i.test(value)) {
-            setVoice("Needs clarification");
-            setReply(
-              "What is the patient’s full name? Try the Rahul Verma demo below, or use Register patient to enter any patient.",
+    if (isReception) {
+      let command = parseBookingCommand(value);
+      const pending = incompleteVisit.current;
+      if (!command && pending) {
+        const details = { ...pending.details };
+        const answer = value.trim().replace(/[.!?]+$/, "");
+        if (!/^\d{10}$/.test(details.phone)) {
+          details.phone = answer
+            .replace(/^(?:(?:his|her|their) )?(?:phone|mobile)(?: number)?(?: is)?\s+/i, "")
+            .replace(/[\s-]/g, "")
+            .replace(/^\+91(?=\d{10}$)/, "");
+        } else if (!details.age || details.age > 120) {
+          details.age = Number(
+            answer.replace(/^(?:age|aged|he is|she is)\s+/i, "").replace(/ years? old$/i, ""),
+          );
+        } else if (!details.sex) {
+          details.sex =
+            ["Male", "Female", "Other"].find(
+              (option) => option.toLowerCase() === answer.toLowerCase(),
+            ) ?? "";
+        }
+        command = { ...pending, details };
+      }
+      incompleteVisit.current = null;
+      if (!command) {
+        respond(
+          "Needs clarification",
+          "Say “Book” followed by the full name or 10-digit phone number, or “Register” followed by the name, phone number, age and sex.",
+        );
+        return;
+      }
+      if (command.kind === "register" && !command.doctor) {
+        const missing = missingPatientDetails(command.details);
+        if (missing.length) {
+          respond(
+            "Needs clarification",
+            `Add ${missing.join(", ")} to the command and process it again.`,
+          );
+          commandField.current?.focus({ preventScroll: true });
+          return;
+        }
+        try {
+          const { patient, created } = await registerPatient(command.details);
+          if (version === commandVersion.current) {
+            setTab("Patients");
+            setSearch("");
+            setFilter("All appointments");
+            setReceptionPatients((current) => [
+              patient,
+              ...current.filter((entry) => entry.id !== patient.id),
+            ]);
+            respond(
+              created ? "Successful action" : "Needs clarification",
+              created
+                ? `${patient.name} has been registered. Use Edit in the patient list to update the record.`
+                : "That phone number is already registered. Open the existing patient record to review its details.",
+            );
+            if (created) setText("");
+            commandField.current?.focus({ preventScroll: true });
+          }
+          await reloadReceptionData();
+        } catch (error) {
+          respond("Error", "Could not register the patient. " + errorMessage(error));
+        }
+        return;
+      }
+      try {
+        const today = getClinicDate();
+        const tomorrow = getClinicDate(1);
+        let date =
+          command.date === "tomorrow"
+            ? tomorrow
+            : !command.date || command.date === "today"
+              ? today
+              : command.date;
+        if (date < today) {
+          respond("Needs clarification", "Choose today or a future date for the OPD appointment.");
+          return;
+        }
+        const lookup = command.kind === "book" ? command.patient : command.details.phone;
+        const [hits, doctors] = await Promise.all([
+          lookup ? listPatients(lookup) : Promise.resolve([]),
+          listDoctors(date),
+        ]);
+        if (version !== commandVersion.current) return;
+        const matches = hits.filter(
+          (patient) =>
+            patient.phone === lookup ||
+            (command.kind === "book" && patient.name.toLowerCase() === lookup.toLowerCase()),
+        );
+        if (command.kind === "book" && matches.length !== 1) {
+          respond(
+            "Needs clarification",
+            matches.length > 1
+              ? "More than one patient has that name. Enter the registered 10-digit phone number."
+              : "No exact patient match. Check the name or enter the registered 10-digit phone number.",
+          );
+          return;
+        }
+        const existing = matches[0];
+        const patient = command.kind === "register" ? command.details : existing;
+        const missing = missingPatientDetails(patient);
+        if (missing.length) {
+          if (command.kind === "register") {
+            incompleteVisit.current = command;
+            setText("");
+            respond(
+              "Needs clarification",
+              "For " + patient.name + ", please say the " + missing[0] + ".",
             );
             return;
           }
-          listPatients()
-            .then((patients) => {
-              const patient = patients.find((item) =>
-                value.toLowerCase().includes(item.name.toLowerCase()),
-              );
-              if (!patient) {
-                setVoice("Needs clarification");
-                setReply("I couldn’t find that patient in the clinic records. Search the patient directory first.");
-                return;
-              }
-              const doctor = value.toLowerCase().includes("dr. reddy")
-                ? receptionDoctors.find((item) => item.name === "Dr. Reddy")
-                : value.toLowerCase().includes("dr. iyer")
-                  ? receptionDoctors.find((item) => item.name === "Dr. Iyer")
-                  : receptionDoctors.find((item) => item.id === "doctor-sharma");
-              if (doctor) setBookingDoctorId(doctor.id);
-              const sessionDoctor = doctor || defaultBookingDoctor;
-              setBookingPatientId(patient.id);
-              setBooking({
-                ...patient,
-                doctor: sessionDoctor?.name || "",
-                session:
-                  preferredSession(sessionDoctor)?.label || "",
-                status: "Registered",
-              });
-              setBookingStep(0);
-              setFormError("");
-              setModal("booking");
-              setVoice("Confirmation required");
-              setReply(
-                `I found ${patient.name} in the clinic records. Verify the patient, doctor, and session before confirming.`,
-              );
-            })
-            .catch((error: unknown) => {
-              setVoice("Error");
-              setReply(`Could not search clinic records: ${errorMessage(error)}`);
-            });
-        } else {
-          setVoice("Needs clarification");
-          setReply(
-            "I can help with the Rahul Verma demo booking. For other patients, use Register patient or Book appointment.",
-          );
-        }
-      } else if (isDoctor) {
-        if (!selected) {
-          setVoice("Needs clarification");
-          setReply("Please select a patient from the queue before creating a prescription.");
-          return;
-        }
-        const match = store.medicines.find((m) =>
-          value.toLowerCase().includes(m.name.toLowerCase()),
-        );
-        if (!match) {
-          setVoice("Needs clarification");
-          setReply(
-            "Which medicine did you mean? Use the exact inventory name: Crocin 500, Calpol 500, Cetzine, or Zosert 50. No medicine has been added.",
+          respond(
+            "Needs clarification",
+            `Add ${missing.join(", ")} and say the booking request again.`,
           );
           return;
         }
-        const dosage = value.match(/(one|two|1|2)\s+tablets?/i)?.[1];
-        const frequency = /twice|two times/i.test(value)
-          ? "Twice daily"
-          : /once|one time/i.test(value)
-            ? "Once daily"
-            : "";
-        const duration = value.match(/for\s+(\d+|five|three|seven|ten)\s+days/i)?.[1];
-        const days =
-          ({ five: 5, three: 3, seven: 7, ten: 10 } as Record<string, number>)[duration || ""] ||
-          Number(duration) ||
-          0;
-        const count = dosage === "two" || dosage === "2" ? 2 : dosage ? 1 : 0;
-        setRx([
-          {
-            medicine: match.name,
-            dosage: count ? `${count} tablet${count > 1 ? "s" : ""}` : "",
-            frequency,
-            duration: days ? `${days} days` : "",
-            food: /after food/i.test(value)
-              ? "After food"
-              : /before food/i.test(value)
-                ? "Before food"
-                : "",
-            quantity:
-              count && days && frequency ? count * days * (frequency === "Twice daily" ? 2 : 1) : 1,
-          },
-        ]);
-        setTests(/blood test/i.test(value) ? "Blood test" : "");
-        setAdvice("");
-        setReply(
-          "The supported dictation fields are ready to review. Please check all values and manually add any other advice or treatments; only your explicit approval sends this to pharmacy.",
-        );
+        if (existing && command.kind === "register" && !samePatientDetails(existing, patient)) {
+          respond(
+            "Needs clarification",
+            "That phone belongs to an existing patient. Check the patient in the directory, then ask to book by their registered name or phone.",
+          );
+          return;
+        }
+        let doctor = command.doctor
+          ? doctors.find((item) => normalizeDoctorName(item.name) === command.doctor)
+          : (doctors.find((item) => item.id === defaultBookingDoctor?.id) ?? doctors[0]);
+        if (!doctor) {
+          respond(
+            "Needs clarification",
+            "I couldn’t match the doctor. Check the name and try the booking request again.",
+          );
+          return;
+        }
+        const findSession = (entry: ApiDoctor) =>
+          command.session
+            ? entry.availableSessions.find(
+                (session) => session.code === command.session && session.available,
+              )
+            : preferredSession(entry);
+        let session = findSession(doctor);
+        let dateNote = "";
+        if (!session) {
+          const followingDate = new Date(`${date}T00:00:00Z`);
+          followingDate.setUTCDate(followingDate.getUTCDate() + 1);
+          const nextDate = followingDate.toISOString().slice(0, 10);
+          const nextDoctors = await listDoctors(nextDate);
+          if (version !== commandVersion.current) return;
+          const nextDoctor = nextDoctors.find((entry) => entry.id === doctor?.id);
+          const nextSession = nextDoctor && findSession(nextDoctor);
+          if (nextDoctor && nextSession) {
+            dateNote = `The requested OPD window is closed. Review the suggested session on ${nextDate}.`;
+            date = nextDate;
+            doctor = nextDoctor;
+            session = nextSession;
+          } else {
+            dateNote =
+              "The requested OPD window is unavailable. Choose an open session or a different date.";
+          }
+        }
+        if (!session) {
+          respond("Needs clarification", dateNote);
+          return;
+        }
+        const review: VoiceBookingReview = {
+          kind: "review",
+          patient,
+          existing,
+          doctor,
+          date,
+          session,
+          note: dateNote,
+        };
+        if (!dateNote && command.doctor && command.date && command.session) {
+          await confirmVoiceBooking(review);
+          return;
+        }
+        setVoiceBooking(review);
+        setText("");
         setVoice("Confirmation required");
-      } else {
-        const match = store.medicines.find((m) =>
-          value.toLowerCase().includes(m.name.toLowerCase()),
-        );
-        if (match) {
-          setSearch(match.name);
-          setTab("Inventory");
-          setReply(
-            `${match.name}: ${match.qty} tablets available. ${match.qty === 0 ? "Out of stock. Request supply or review matching alternatives with doctor approval." : "Open stock details to manage inventory."}`,
-          );
-          setVoice("Ready");
-        } else {
-          setVoice("Needs clarification");
-          setReply(
-            "Which medicine should I look up? Please use the full medicine name, including its strength.",
-          );
-        }
+        commandField.current?.focus({ preventScroll: true });
+      } catch (error) {
+        respond("Error", "Could not search clinic records. " + errorMessage(error));
       }
-    }, 750);
-  }
-  function toggleMicrophone() {
-    if (muted) {
-      setToast("Unmute your microphone to start dictation.");
-      return;
-    }
-    if (voice === "Listening" || voice === "Transcribing") {
-      recognition.current?.stop();
-      setVoice("Ready");
-      return;
-    }
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setVoice("Error");
-      setReply(
-        "Direct microphone dictation is not supported in this browser. Click the text field and use Wispr Flow, or type your request.",
-      );
-      return;
-    }
-    const rec = new SpeechRecognition();
-    recognition.current = rec;
-    rec.lang = language === "हिन्दी" ? "hi-IN" : language === "मराठी" ? "mr-IN" : "en-IN";
-    rec.interimResults = true;
-    rec.onstart = () => {
-      setVoice("Listening");
-      setReply("");
-    };
-    rec.onresult = (event: any) => {
-      const transcript = Array.from(event.results as any)
-        .map((r: any) => r[0].transcript)
-        .join(" ");
-      setText(transcript);
-      setVoice("Transcribing");
-    };
-    rec.onend = () => setVoice((v) => (v === "Listening" || v === "Transcribing" ? "Ready" : v));
-    rec.onerror = (event: any) => {
-      setVoice("Error");
-      setReply(
-        event.error === "not-allowed"
-          ? "Microphone permission denied. Allow microphone access in your browser settings, or use text dictation."
-          : event.error === "no-speech"
-            ? "No clear speech detected. Move closer to the microphone and try again in a quieter place."
-            : "Speech recognition failed. Check your connection and retry, or type your request.",
-      );
-    };
-    try {
-      rec.start();
-    } catch {
-      setVoice("Error");
-      setReply("The microphone could not start. Please retry or use the text field.");
-    }
-  }
-  async function confirmBooking() {
-    if (bookingStep === 0) {
-      if (
-        !booking.name.trim() ||
-        !/^\d{10}$/.test(booking.phone) ||
-        booking.age < 1 ||
-        booking.age > 120
-      ) {
-        setFormError("Enter a full name, a 10-digit phone number, and an age between 1 and 120.");
+    } else if (isDoctor) {
+      if (!selected || tab !== "Consultation" || editingLocked) {
+        respond(
+          "Needs clarification",
+          "Open an editable patient consultation before dictating a draft.",
+        );
         return;
       }
-      setBookingSaving(true);
-      setFormError("");
-      try {
-        const matches = await listPatients(booking.phone);
-        const existing = matches.find((patient) => patient.phone === booking.phone);
-        if (
-          existing &&
-          (existing.name.toLowerCase() !== booking.name.trim().toLowerCase() ||
-            existing.age !== booking.age ||
-            existing.sex !== booking.sex)
-        ) {
-          setReceptionPatients((current) => [
-            existing,
-            ...current.filter((patient) => patient.id !== existing.id),
-          ]);
-          setBooking((current) => ({
-            ...current,
-            id: existing.id,
-            name: existing.name,
-            phone: existing.phone,
-            age: existing.age,
-            sex: existing.sex,
-          }));
-          setBookingPatientId(existing.id);
-          setFormError(
-            "This phone belongs to an existing patient. Verify the retrieved details before continuing.",
+      const result = parsePrescriptionCommand(value, store.medicines);
+      if (!result.item) {
+        respond(
+          "Needs clarification",
+          result.message || "Review the transcript and enter the required fields.",
+        );
+        return;
+      }
+      const item = result.item;
+      setText("");
+      setRx((current) =>
+        current.length === 1 &&
+        !current[0].medicineId &&
+        !current[0].dosage &&
+        !current[0].frequency &&
+        !current[0].duration &&
+        !current[0].food &&
+        !current[0].quantity
+          ? [item]
+          : [...current, item],
+      );
+      setDraftDirty(true);
+      if (result.advice)
+        setAdvice((current) => [current, result.advice].filter(Boolean).join("\n"));
+      if (result.tests) setTests((current) => [current, result.tests].filter(Boolean).join("\n"));
+      respond(
+        "Confirmation required",
+        "Review the medicine and any notes, then save the draft before approving.",
+      );
+    } else {
+      const command = parsePharmacyCommand(value, store.medicines);
+      if (!command) {
+        respond(
+          "Needs clarification",
+          "Say “Check availability of” and the exact medicine name, “Request 20 units of” and the medicine name, or “Dispense prescription for” and the patient’s full name.",
+        );
+        return;
+      }
+      if (command.kind === "search") {
+        setText("");
+        setSearch(command.medicine.name);
+        setTab("Inventory");
+        respond("Ready", command.medicine.name + ": " + command.medicine.qty + " units available.");
+      } else if (command.kind === "stock") {
+        setText("");
+        openStock(command.medicine.id, command.quantity);
+        respond(
+          "Confirmation required",
+          "Review the medicine and quantity before creating the supply request.",
+        );
+      } else {
+        const patientName = command.patient?.toLowerCase();
+        const matches = pendingRx.filter((prescription) =>
+          patientName
+            ? receptionAppointments.some(
+                (appointment) =>
+                  appointment.id === prescription.appointmentId &&
+                  appointment.patient.name.toLowerCase() === patientName,
+              )
+            : prescription.appointmentId === selectedId,
+        );
+        setTab("Prescriptions");
+        if (matches.length !== 1) {
+          respond(
+            "Needs clarification",
+            "Select the exact approved prescription before dispensing.",
           );
           return;
         }
-        if (existing) setBookingPatientId(existing.id);
-        setBookingStep(1);
-      } catch (error) {
-        setFormError(errorMessage(error));
-      } finally {
-        setBookingSaving(false);
+        const prescription = matches[0];
+        setSelectedId(prescription.appointmentId);
+        const plan = dispensePlan(prescription);
+        if (!plan.available) {
+          respond(
+            "Needs clarification",
+            "Review stock or pending substitution approvals before dispensing.",
+          );
+          return;
+        }
+        setText("");
+        openDispense(prescription, plan.lines);
+        respond(
+          "Confirmation required",
+          "Verify the patient, medicines and quantities before dispensing.",
+        );
       }
-      return;
     }
+  }
 
-    if (!bookingDoctorId || !booking.session) {
+  const processTranscript = useEffectEvent((transcript: NonNullable<typeof pendingTranscript>) => {
+    setPendingTranscript(null);
+    if (
+      transcript.version === commandVersion.current &&
+      commandField.current?.value === transcript.value
+    ) {
+      void processInput(transcript.value);
+    }
+  });
+
+  useEffect(() => {
+    if (!pendingTranscript) return;
+    const timer = window.setTimeout(() => processTranscript(pendingTranscript), 450);
+    return () => window.clearTimeout(timer);
+  }, [pendingTranscript]);
+
+  function updateCommand(value: string, insertedTranscript = false) {
+    const version = ++commandVersion.current;
+    setPendingTranscript(insertedTranscript && value.trim() ? { value, version } : null);
+    setText(value);
+    setReply("");
+    setVoice("Ready");
+  }
+
+  async function confirmBooking() {
+    if (bookingSaving || !validBookingPatient()) return;
+    if (!chosenSession?.available) {
       setFormError("Choose an available doctor and OPD session.");
       return;
     }
     setBookingSaving(true);
     setFormError("");
     try {
-      const patientResult = await registerPatient({
-        name: booking.name.trim(),
-        phone: booking.phone,
-        age: booking.age,
-        sex: booking.sex,
-      });
-      const patient = patientResult.patient;
-      if (
-        !patientResult.created &&
-        (patient.name.toLowerCase() !== booking.name.trim().toLowerCase() ||
-          patient.age !== booking.age ||
-          patient.sex !== booking.sex)
-      ) {
-        setBookingPatientId(patient.id);
-        setBooking((current) => ({
-          ...current,
-          id: patient.id,
-          name: patient.name,
-          phone: patient.phone,
-          age: patient.age,
-          sex: patient.sex,
-        }));
-        setBookingStep(0);
-        setFormError(
-          "The phone belongs to a different patient record. Verify those details before booking.",
-        );
+      if (bookingStep === 0) {
+        if (!bookingAppointmentId) {
+          const existing = (await listPatients(booking.phone)).find(
+            (patient) => patient.phone === booking.phone,
+          );
+          if (
+            existing &&
+            (existing.name.toLowerCase() !== booking.name.trim().toLowerCase() ||
+              existing.age !== booking.age ||
+              existing.sex !== booking.sex)
+          ) {
+            setBooking((current) => ({ ...current, ...existing }));
+            setBookingPatientId(existing.id);
+            setFormError(
+              "This phone belongs to an existing patient. Verify the retrieved details before continuing.",
+            );
+            return;
+          }
+          setBookingPatientId(existing?.id ?? "");
+        }
+        setBookingStep(1);
         return;
       }
-      const { appointment } = await createAppointment({
-        patientId: patient.id || bookingPatientId,
+
+      const schedule = {
         doctorId: bookingDoctorId,
-        date: getClinicDate(),
-        session: booking.session,
-      });
-      setReceptionPatients((current) => [
-        patient,
-        ...current.filter((item) => item.id !== patient.id && item.phone !== patient.phone),
-      ]);
+        date: bookingDate,
+        session: chosenSession.code,
+      };
+      let result;
+      if (bookingAppointmentId) {
+        result = await rescheduleAppointment(bookingAppointmentId, schedule);
+      } else {
+        const { patient, created } = await registerPatient({
+          name: booking.name.trim(),
+          phone: booking.phone,
+          age: booking.age,
+          sex: booking.sex,
+        });
+        if (
+          !created &&
+          (patient.name.toLowerCase() !== booking.name.trim().toLowerCase() ||
+            patient.age !== booking.age ||
+            patient.sex !== booking.sex)
+        ) {
+          setBooking((current) => ({ ...current, ...patient }));
+          setBookingPatientId(patient.id);
+          setBookingStep(0);
+          setFormError(
+            "The phone belongs to a different patient record. Verify those details before booking.",
+          );
+          return;
+        }
+        result = await createAppointment({ ...schedule, patientId: patient.id });
+      }
+      const { appointment } = result;
       setReceptionAppointments((current) => [
         appointment,
         ...current.filter((item) => item.id !== appointment.id),
       ]);
-      setReceptionError("");
-      setBookingPatientId(patient.id);
-      setBooking((current) => ({
-        ...current,
-        id: patient.id,
-        name: patient.name,
-        phone: patient.phone,
-        age: patient.age,
-        sex: patient.sex,
-        doctor: appointment.doctor.name,
-        session: appointment.session,
-      }));
+      setLastBooked(appointment);
+      setBooking({ ...receptionAppointment(appointment), id: appointment.patientId });
       setVoice("Successful action");
-      setReply("Appointment confirmed. The patient is now in the doctor’s queue.");
+      setReply(bookingAppointmentId ? "Appointment updated." : "Appointment confirmed.");
       setModal("invoice");
-      setToast("Appointment booked successfully");
+      setToast(
+        bookingAppointmentId ? "Appointment rescheduled" : "Appointment booked successfully",
+      );
+      await reloadReceptionData();
     } catch (error) {
       setFormError(errorMessage(error));
+      setBookingStep(0);
+      await reloadReceptionData();
     } finally {
       setBookingSaving(false);
     }
   }
-  function approveRx() {
-    if (!selected) return;
-    if (
-      !rx.length ||
-      rx.some(
-        (i) =>
-          !store.medicines.some((m) => m.name === i.medicine) ||
-          !i.dosage.trim() ||
-          !i.frequency.trim() ||
-          !i.duration.trim() ||
-          !Number.isInteger(i.quantity) ||
-          i.quantity < 1,
-      )
-    ) {
-      setConfirmation(null);
-      setToast(
-        "Complete medicine, dosage, frequency, duration and a whole-number quantity before approving.",
-      );
-      return;
+
+  async function runAction(
+    action: () => Promise<unknown>,
+    success: string,
+    onSuccess?: () => void,
+  ) {
+    if (busy.current) return;
+    busy.current = true;
+    setActionBusy(true);
+    setFormError("");
+    try {
+      await action();
+      onSuccess?.();
+      setToast(success);
+      await reloadReceptionData();
+    } catch (error) {
+      setFormError(errorMessage(error));
+      await reloadReceptionData();
+    } finally {
+      busy.current = false;
+      setActionBusy(false);
     }
-    const prescription: Prescription = {
-      patientId: selected.id,
-      items: rx,
-      advice,
-      tests,
-      status: "Approved",
+  }
+
+  function saveDraft() {
+    if (!selectedAppointment || editingLocked) return;
+    void runAction(async () => {
+      const { prescription } = await savePrescriptionDraft(selectedAppointment.id, {
+        doctorId,
+        revision: draftRevision,
+        items: rx,
+        advice,
+        tests,
+      });
+      setDraftRevision(prescription.revision);
+      setDraftDirty(false);
+      setStore((current) => ({
+        ...current,
+        prescriptions: [
+          prescription,
+          ...current.prescriptions.filter((entry) => entry.id !== prescription.id),
+        ],
+      }));
+    }, "Prescription draft saved");
+  }
+
+  function removeDraft(prescription: Prescription) {
+    if (!window.confirm("Delete this unapproved prescription draft?")) return;
+    void runAction(
+      () => deletePrescriptionDraft(prescription, doctorId),
+      "Draft deleted",
+      () => {
+        setRx([{ ...blankItem }]);
+        setAdvice("");
+        setTests("");
+        setDraftDirty(false);
+        setDraftRevision(0);
+      },
+    );
+  }
+
+  function editRxItem(index: number, patch: Partial<RxItem>) {
+    setRx((current) =>
+      current.map((item, row) => {
+        if (row !== index) return item;
+        const updated = { ...item, ...patch };
+        return { ...updated, quantity: prescriptionQuantity(updated) };
+      }),
+    );
+    setDraftDirty(true);
+  }
+
+  function confirmWorkflow() {
+    if (!confirmation) return;
+    const onSuccess = () => {
+      setConfirmation(null);
+      setVoice("Successful action");
     };
-    update((s) => ({
-      ...s,
-      prescriptions: [...s.prescriptions.filter((p) => p.patientId !== selected.id), prescription],
-      patients: s.patients.map((p) =>
-        p.id === selected.id ? { ...p, status: "Prescription ready" } : p,
-      ),
-    }));
-    setConfirmation(null);
-    setVoice("Successful action");
-    setToast("Prescription approved and sent to pharmacy");
-  }
-  function requestSubstitution(prescription: Prescription) {
-    update((s) => ({
-      ...s,
-      prescriptions: s.prescriptions.map((p) =>
-        p.patientId === prescription.patientId ? { ...p, substitution: "pending" } : p,
-      ),
-    }));
-    setToast("Substitution request sent to the doctor");
-  }
-  function dispense() {
-    if (!selected || !activeRx || activeRx.status !== "Approved") return;
-    const items = activeRx.items.map((i) => ({
-      ...i,
-      medicine:
-        i.medicine === "Crocin 500" && activeRx.substitution === "approved"
-          ? "Calpol 500"
-          : i.medicine,
-    }));
-    const required = new Map<string, number>();
-    items.forEach((i) => required.set(i.medicine, (required.get(i.medicine) || 0) + i.quantity));
-    if (
-      [...required].some(
-        ([name, qty]) => (store.medicines.find((m) => m.name === name)?.qty || 0) < qty,
-      )
-    ) {
-      setToast("Insufficient stock. Obtain an approved alternative or receive more stock.");
-      setConfirmation(null);
-      return;
+    if (confirmation.kind === "approve") {
+      const { prescription } = confirmation;
+      void runAction(
+        () => approvePrescription(prescription, doctorId),
+        "Prescription approved and sent to pharmacy",
+        onSuccess,
+      );
+    } else {
+      const { prescriptionId, items } = confirmation;
+      void runAction(
+        () => dispensePrescription(prescriptionId, items),
+        "Dispensing confirmed. Inventory updated.",
+        onSuccess,
+      );
     }
-    update((s) => ({
-      ...s,
-      medicines: s.medicines.map((m) => ({ ...m, qty: m.qty - (required.get(m.name) || 0) })),
-      prescriptions: s.prescriptions.map((p) =>
-        p.patientId === selected.id ? { ...p, status: "Dispensed" } : p,
-      ),
-      patients: s.patients.map((p) => (p.id === selected.id ? { ...p, status: "Completed" } : p)),
-    }));
-    setConfirmation(null);
-    setToast("Dispensing confirmed. Inventory updated.");
-    setVoice("Successful action");
   }
+
+  function openStock(medicineId = "", quantity = 0) {
+    setStockMedicineId(medicineId);
+    setStockQty(quantity);
+    setFormError("");
+    setModal("stock");
+  }
+
+  function changeDoctor(next: string) {
+    if (busy.current) return;
+    setConsultingDoctorId(next);
+    workspace.current = { ...workspace.current, doctorId: next };
+    setStore((current) => ({ ...emptyWorkflow, resetEnabled: current.resetEnabled }));
+    navigate(tab === "Consultation" ? "Patient queue" : tab);
+    setFormError("");
+    setConfirmation(null);
+    void reloadReceptionData();
+  }
+
+  function decide(request: Substitution, decision: "approved" | "rejected", medicine: string) {
+    const verb = decision === "approved" ? "Approve" : "Reject";
+    if (!window.confirm(verb + " " + medicine + " for this prescription item?")) return;
+    void runAction(
+      () => submitSubstitutionDecision(request, decision, doctorId),
+      "Substitution " + decision,
+    );
+  }
+
+  function dispensePlan(prescription?: Prescription) {
+    const substitutions = store.substitutions.filter(
+      (request) => request.prescriptionId === prescription?.id,
+    );
+    const lines =
+      prescription?.items.map((item) => {
+        const approved = substitutions.find(
+          (request) => request.itemId === item.id && request.status === "approved",
+        );
+        const medicineId = approved?.proposedMedicineId ?? item.medicineId;
+        return {
+          id: item.id,
+          medicineId,
+          quantity: item.quantity,
+          name:
+            store.medicines.find((medicine) => medicine.id === medicineId)?.name ?? "Unavailable",
+        };
+      }) ?? [];
+    const requiredStock = lines.reduce(
+      (requirements, line) =>
+        requirements.set(line.medicineId, (requirements.get(line.medicineId) ?? 0) + line.quantity),
+      new Map<string, number>(),
+    );
+    const available =
+      prescription?.status === "approved" &&
+      lines.length > 0 &&
+      !substitutions.some((request) => request.status === "pending") &&
+      [...requiredStock].every(
+        ([id, quantity]) =>
+          (store.medicines.find((medicine) => medicine.id === id)?.qty ?? 0) >= quantity,
+      );
+    return { substitutions, lines, requiredStock, available };
+  }
+  const {
+    substitutions: selectedSubstitutions,
+    lines: dispenseLines,
+    requiredStock,
+    available: canDispense,
+  } = dispensePlan(activeRx);
+
+  function openDispense(prescription: Prescription, items: DispenseLine[]) {
+    setFormError("");
+    setConfirmation({ kind: "dispense", prescriptionId: prescription.id, items });
+  }
+
   const statCards: {
     label: string;
     value: number;
@@ -921,7 +1367,7 @@ export default function App() {
         },
         {
           label: "Patients registered",
-          value: receptionPatients.length,
+          value: patientCount,
           icon: "users",
           color: "blue",
           note: "Clinic patient records",
@@ -930,11 +1376,12 @@ export default function App() {
           label: "Upcoming appointments",
           value: receptionAppointments.filter(
             (appointment) =>
-              appointment.status === "confirmed" || appointment.status === "scheduled",
+              appointment.scheduledAt.slice(0, 10) >= getClinicDate() &&
+              (appointment.status === "confirmed" || appointment.status === "scheduled"),
           ).length,
           icon: "clock",
           color: "purple",
-          note: "Next OPD at 1:00 PM",
+          note: "Scheduled OPD queues",
         },
         {
           label: "Patients waiting",
@@ -942,31 +1389,31 @@ export default function App() {
             .length,
           icon: "heart",
           color: "orange",
-          note: "Across 2 doctors",
+          note: "From clinic appointments",
         },
       ]
     : isDoctor
       ? [
           {
-            label: "Today’s patient queue",
-            value: store.patients.length,
+            label: "Patient queue",
+            value: doctorQueue.length,
             icon: "users",
             color: "teal",
-            note: "Your care, connected",
+            note: queueDate,
           },
           {
             label: "Upcoming consultations",
-            value: store.patients.filter((p) => p.status === "Confirmed").length,
+            value: doctorQueue.filter((p) => p.status === "Confirmed").length,
             icon: "calendar",
             color: "blue",
-            note: "Afternoon OPD · 1 PM–6 PM",
+            note: "Confirmed visits",
           },
           {
             label: "Prescriptions approved",
-            value: store.prescriptions.length,
+            value: visiblePrescriptions.filter((p) => p.status === "approved").length,
             icon: "file",
             color: "purple",
-            note: "Sent securely to pharmacy",
+            note: "Ready for pharmacy",
           },
           {
             label: "Substitution approvals",
@@ -986,10 +1433,10 @@ export default function App() {
           },
           {
             label: "Low-stock medicines",
-            value: store.medicines.filter((m) => m.qty > 0 && m.qty <= 30).length,
+            value: store.medicines.filter((m) => m.qty > 0 && m.qty <= m.reorderLevel).length,
             icon: "box",
             color: "orange",
-            note: "Reorder at 30 tablets",
+            note: "At or below the reorder level",
           },
           {
             label: "Out of stock",
@@ -1003,20 +1450,30 @@ export default function App() {
             value: pendingRx.length,
             icon: "file",
             color: "blue",
-            note: `${store.supplies.filter((s) => s.status === "Pending").length} pending supply requests`,
+            note: `${store.supplies.filter((s) => s.status === "pending").length} pending supply requests`,
           },
         ];
-  const receptionRows: ReceptionRow[] =
+  const receptionRows =
     tab === "Patients"
       ? receptionPatients.map(receptionPatient)
-      : receptionAppointments.map(receptionAppointment);
-  const filteredPatients = (isReception ? receptionRows : store.patients).filter(
-    (p) =>
-      (p.name + p.phone + p.doctor).toLowerCase().includes(search.toLowerCase()) &&
-      (filter === "All appointments" || p.status === filter),
+      : receptionAppointments
+          .filter((appointment) =>
+            tab === "Patient history"
+              ? appointment.patientId === historyPatient?.id
+              : tab !== "Overview" || appointment.scheduledAt.slice(0, 10) === getClinicDate(),
+          )
+          .map(receptionAppointment);
+  const filteredPatients = (isReception ? receptionRows : doctorQueue).filter(
+    (patient) =>
+      (patient.name + " " + patient.phone + " " + patient.doctor)
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()) &&
+      (filter === "All appointments" || patient.status === filter),
   );
-  const filteredMeds = store.medicines.filter((m) =>
-    (m.name + m.salt + m.strength).toLowerCase().includes(search.toLowerCase()),
+  const filteredMeds = store.medicines.filter((medicine) =>
+    (medicine.name + " " + medicine.salt + " " + medicine.strength)
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
   );
   const pageTitle =
     tab === "Overview"
@@ -1029,18 +1486,21 @@ export default function App() {
         ? "Patient consultation"
         : tab;
   const demoPrompt = isReception
-    ? "Book an appointment for Rahul Verma with Dr. Sharma"
+    ? "Rohan Mehra is here for the first time. He’s 30, male, and his phone number is 00000 09852. He’d like to see Dr. Sharma this afternoon."
     : isDoctor
-      ? "Prescribe Crocin 500, one tablet twice daily after food for five days. Recommend a blood test."
-      : "Check availability of Crocin 500";
+      ? "Prescribe Cetzine, one tablet once daily after food for three days"
+      : tab === "Prescriptions" && activeRx?.status === "approved"
+        ? "Dispense this prescription"
+        : "Check availability of Cetzine";
   const showInventory = isPharmacy && (tab === "Overview" || tab === "Inventory");
   const showPatients =
-    (isReception && (tab === "Overview" || tab === "Appointments" || tab === "Patients")) ||
+    (isReception && ["Overview", "Appointments", "Patients", "Patient history"].includes(tab)) ||
     (isDoctor && (tab === "Overview" || tab === "Patient queue"));
   const showPrescriptions =
     (isPharmacy && tab === "Prescriptions") || (isDoctor && tab === "Prescriptions");
   const duplicate = receptionPatients.find((patient) => patient.phone === booking.phone);
   const duplicateNeedsReview =
+    !bookingAppointmentId &&
     !!duplicate &&
     (bookingPatientId !== duplicate.id ||
       duplicate.name.toLowerCase() !== booking.name.trim().toLowerCase() ||
@@ -1084,6 +1544,7 @@ export default function App() {
           {navItems.map(([label, icon]) => (
             <button
               key={label}
+              disabled={actionBusy || bookingSaving}
               onClick={() => navigate(label)}
               className={`nav-item ${tab === label || (tab === "Consultation" && label === "Patient queue") ? "active" : ""}`}
             >
@@ -1118,7 +1579,11 @@ export default function App() {
               small
             />
             <div>
-              {isDoctor ? "Dr. Amit Sharma" : isPharmacy ? "Rohan Desai" : "Neha Kulkarni"}
+              {isDoctor
+                ? (receptionDoctors.find((doctor) => doctor.id === doctorId)?.name ?? "Doctor")
+                : isPharmacy
+                  ? "Rohan Desai"
+                  : "Neha Kulkarni"}
               <small>
                 {isDoctor
                   ? "General Physician"
@@ -1138,46 +1603,39 @@ export default function App() {
             <strong>{role}</strong>
           </div>
           <div className="topbar-actions">
-            <div className="role-selector">
-              <Icon name={isDoctor ? "heart" : isPharmacy ? "pill" : "users"} size={16} />
-              <select
-                aria-label="Current role"
-                value={role}
-                onChange={(e) => switchRole(e.target.value as Role)}
-              >
-                {roles.map((r) => (
-                  <option key={r}>{r}</option>
-                ))}
-              </select>
-              <Icon name="down" size={13} />
+            <div className="workspace-roles" role="group" aria-label="Workspace roles">
+              {roles.map((workspaceRole) => (
+                <button
+                  key={workspaceRole}
+                  type="button"
+                  aria-pressed={workspaceRole === role}
+                  disabled={actionBusy || bookingSaving}
+                  onClick={() => {
+                    if (workspaceRole !== role) switchRole(workspaceRole);
+                  }}
+                >
+                  {workspaceRole}
+                </button>
+              ))}
             </div>
+            {isDoctor && (
+              <div className="role-selector">
+                <select
+                  aria-label="Consulting doctor"
+                  value={doctorId}
+                  disabled={actionBusy}
+                  onChange={(event) => changeDoctor(event.target.value)}
+                >
+                  {receptionDoctors.map((doctor) => (
+                    <option key={doctor.id} value={doctor.id}>
+                      {doctor.name}
+                    </option>
+                  ))}
+                </select>
+                <Icon name="down" size={13} />
+              </div>
+            )}
             <div className="header-divider" />
-            <div className="language-selector">
-              <Icon name="globe" size={16} />
-              <select
-                aria-label="Dictation language"
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-              >
-                <option>English</option>
-                <option>हिन्दी</option>
-                <option>मराठी</option>
-              </select>
-            </div>
-            <button
-              title={muted ? "Unmute microphone" : "Mute microphone"}
-              className={`mic-status ${muted ? "is-muted" : ""}`}
-              onClick={() => {
-                setMuted(!muted);
-                if (!muted) {
-                  recognition.current?.abort();
-                  setVoice("Ready");
-                }
-              }}
-            >
-              <Icon name={muted ? "mute" : "mic"} size={15} />
-              <span>{muted ? "Mic muted" : "Mic on"}</span>
-            </button>
             <button
               className="notification-button"
               aria-label="Notifications"
@@ -1204,7 +1662,7 @@ export default function App() {
                 {isReception
                   ? "Good afternoon, Neha. Let’s make today a little smoother."
                   : isDoctor
-                    ? "Welcome, Dr. Sharma. A clear view of your patients and their care."
+                    ? `Welcome, ${receptionDoctors.find((doctor) => doctor.id === doctorId)?.name ?? "doctor"}. View your queue and prescriptions.`
                     : "A clear picture of your stock, prescriptions, and what comes next."}
               </p>
             </div>
@@ -1216,25 +1674,28 @@ export default function App() {
                   day: "numeric",
                   month: "short",
                   year: "numeric",
+                  timeZone: "Asia/Kolkata",
                 })}
               </span>
             </div>
           </div>
-          {isReception && receptionError && (
+          {receptionError && (
             <div className="inline-message error" role="alert">
               <Icon name="help" size={16} />
-              <span>
-                Clinic API unavailable: {receptionError}. Reception records were not replaced with
-                local demo data.
-              </span>
+              <span>Clinic API unavailable. {receptionError}</span>
               <button className="text-button" onClick={() => void reloadReceptionData()}>
                 Retry
               </button>
             </div>
           )}
-          {isReception && receptionLoading && (
+          {receptionLoading && (
             <div className="inline-message" role="status">
-              Loading clinic patients, appointments, and doctors…
+              Loading clinic records…
+            </div>
+          )}
+          {formError && !modal && !confirmation && (
+            <div className="inline-message error" role="alert">
+              {formError}
             </div>
           )}
           <div className="stats-grid">
@@ -1255,124 +1716,206 @@ export default function App() {
             ))}
           </div>
           <div className="workspace-grid">
-            <section className="voice-card">
+            <section className="voice-card" aria-labelledby="voice-command-title">
               <div className="voice-top">
                 <div className="assistant-title">
                   <span className="assistant-symbol">
                     <Icon name="spark" size={18} />
                   </span>
-                  <div>
-                    <h2>Bolo, we’re listening.</h2>
-                    <p>Your voice-first care assistant</p>
-                  </div>
+                  <h2 id="voice-command-title">Voice command</h2>
                 </div>
-                <Badge
-                  tone={voice === "Error" ? "red" : voice === "Listening" ? "green" : "neutral"}
-                >
-                  {voice === "Ready" ? "Ready to help" : voice}
-                </Badge>
+                {voice !== "Ready" && (
+                  <Badge tone={voice === "Error" ? "red" : "neutral"}>{voice}</Badge>
+                )}
               </div>
-              <div
-                className={`mic-zone ${voice === "Listening" || voice === "Transcribing" ? "listening" : ""}`}
-              >
-                <div className="mic-orbit orbit-outer" />
-                <div className="mic-orbit orbit-inner" />
-                <div className="mic-halo" />
-                <button
-                  className={`main-mic ${muted ? "muted" : ""}`}
-                  onClick={toggleMicrophone}
-                  aria-label={voice === "Listening" ? "Stop listening" : "Start voice dictation"}
-                >
-                  <Icon name={muted ? "mute" : "mic"} size={34} />
-                </button>
-                <span className="orbit-spark spark-one" />
-                <span className="orbit-spark spark-two" />
-                <span className="orbit-spark spark-three" />
-              </div>
-              <div className="mic-caption">
-                <h3>
-                  {voice === "Listening" || voice === "Transcribing"
-                    ? "Go ahead, we’re listening…"
-                    : voice === "Processing"
-                      ? "Making sense of your request…"
-                      : "Speak naturally. We’ll handle the rest."}
-                </h3>
-                <p>
-                  {voice === "Listening"
-                    ? "Click the microphone again when you’re done"
-                    : "Click the mic to start, or type your request below"}
-                </p>
-              </div>
-              <div className="suggestion-label">TRY SAYING</div>
-              <button
-                className="prompt-chip"
-                onClick={() => {
-                  setText(demoPrompt);
+              <p className="dictation-instructions" id="wispr-dictation-instructions">
+                With Wispr Flow running, hold your Flow shortcut while you speak (<kbd>Ctrl</kbd> +{" "}
+                <kbd>Win</kbd> by default on Windows). Release it to run the dictated command. If
+                you type a command, press <kbd>Enter</kbd>.
+              </p>
+              {voiceBooking?.kind === "review" && (
+                <section className="voice-booking" aria-labelledby="voice-booking-heading">
+                  <h3 id="voice-booking-heading">Review appointment</h3>
+                  <p className="voice-booking-details">
+                    <strong>{voiceBooking.patient.name}</strong> · {voiceBooking.doctor.name} ·{" "}
+                    {appointmentDay(voiceBooking.date)} · {voiceBooking.session.label} OPD
+                  </p>
+                  <p>
+                    {voiceBooking.patient.age} years · {voiceBooking.patient.sex} · Phone ending{" "}
+                    {voiceBooking.patient.phone.slice(-4)}
+                  </p>
+                  {voiceBooking.note && <p>{voiceBooking.note}</p>}
+                  <p>
+                    Say <strong>“Confirm booking”</strong> to save, or dictate a corrected booking
+                    request.
+                  </p>
+                  <div className="voice-booking-actions">
+                    <Button
+                      icon="check"
+                      disabled={bookingSaving}
+                      onClick={() => void confirmVoiceBooking(voiceBooking)}
+                    >
+                      {bookingSaving ? "Booking…" : "Confirm booking"}
+                    </Button>
+                    <Button
+                      secondary
+                      disabled={bookingSaving}
+                      onClick={() => {
+                        startBooking(
+                          { ...blankPatient, ...voiceBooking.patient },
+                          voiceBooking.existing?.id,
+                          undefined,
+                          {
+                            doctor: voiceBooking.doctor,
+                            date: voiceBooking.date,
+                            session: voiceBooking.session.label,
+                          },
+                        );
+                        setText("");
+                        setVoice("Ready");
+                      }}
+                    >
+                      Edit details
+                    </Button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={bookingSaving}
+                      onClick={() => {
+                        setVoiceBooking(null);
+                        updateCommand("");
+                        commandField.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      Cancel review
+                    </button>
+                  </div>
+                </section>
+              )}
+              {voiceBooking?.kind === "booked" && (
+                <section className="voice-booking" aria-labelledby="voice-booked-heading">
+                  <h3 id="voice-booked-heading">Appointment booked</h3>
+                  <p>
+                    <strong>{voiceBooking.appointment.patient.name}</strong> ·{" "}
+                    {voiceBooking.appointment.doctor.name} ·{" "}
+                    {appointmentDay(voiceBooking.appointment.scheduledAt.slice(0, 10))} ·{" "}
+                    {voiceBooking.appointment.session} OPD
+                  </p>
+                  <p>
+                    {voiceBooking.appointment.patient.age} years ·{" "}
+                    {voiceBooking.appointment.patient.sex} ·{" "}
+                    {voiceBooking.appointment.patient.phone}
+                  </p>
+                  <div className="voice-booking-actions">
+                    <Button
+                      secondary
+                      onClick={() =>
+                        openPatientEditor(receptionPatient(voiceBooking.appointment.patient))
+                      }
+                    >
+                      Edit patient
+                    </Button>
+                    <Button
+                      secondary
+                      onClick={() =>
+                        startBooking(
+                          receptionAppointment(voiceBooking.appointment),
+                          voiceBooking.appointment.patientId,
+                          voiceBooking.appointment,
+                        )
+                      }
+                    >
+                      Reschedule visit
+                    </Button>
+                    <Button icon="arrow" onClick={() => openDoctorQueue(voiceBooking.appointment)}>
+                      Open {voiceBooking.appointment.doctor.name}’s queue
+                    </Button>
+                  </div>
+                </section>
+              )}
+              <form
+                className="voice-input"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void processInput();
                 }}
               >
-                <Icon name="spark" size={14} />
-                <span>
-                  “
-                  {isReception
-                    ? "Book Rahul Verma with Dr. Sharma"
-                    : isDoctor
-                      ? "Prescribe Crocin 500, twice daily for five days"
-                      : "Check availability of Crocin 500"}
-                  ”
-                </span>
-                <Icon name="arrow" size={15} />
-              </button>
+                <textarea
+                  ref={commandField}
+                  aria-label="Voice transcript or typed request"
+                  aria-describedby="wispr-dictation-instructions"
+                  value={text}
+                  readOnly={bookingSaving && voiceBooking?.kind === "review"}
+                  onChange={(event) => {
+                    const { value } = event.currentTarget;
+                    const input = event.nativeEvent as InputEvent;
+                    // Dictation can insert the entire transcript in one input event.
+                    const insertedTranscript =
+                      !input.isComposing &&
+                      input.inputType !== "insertCompositionText" &&
+                      value.trim().length > 1 &&
+                      (!text || input.data === value);
+                    updateCommand(value, insertedTranscript);
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      !event.shiftKey &&
+                      !event.nativeEvent.isComposing
+                    ) {
+                      event.preventDefault();
+                      if (!event.repeat) void processInput();
+                    }
+                  }}
+                  onPaste={(event) => {
+                    const input = event.currentTarget;
+                    const transcript = event.clipboardData.getData("text/plain");
+                    if (
+                      !transcript.trim() ||
+                      input.readOnly ||
+                      input.selectionStart !== 0 ||
+                      input.selectionEnd !== input.value.length
+                    )
+                      return;
+                    event.preventDefault();
+                    updateCommand(transcript, true);
+                  }}
+                  placeholder={
+                    voiceBooking?.kind === "review"
+                      ? "Say “Confirm booking” or enter a corrected request…"
+                      : "Dictate with Wispr Flow or type a command…"
+                  }
+                  rows={3}
+                />
+                <div className="input-actions">
+                  <button
+                    type="submit"
+                    disabled={!text.trim() || voice === "Processing" || bookingSaving}
+                  >
+                    Process request <Icon name="arrow" size={16} />
+                  </button>
+                </div>
+              </form>
               {reply && (
                 <div
                   className={`assistant-reply ${voice === "Error" ? "error" : ""}`}
                   role="status"
                 >
                   <Icon name={voice === "Error" ? "help" : "spark"} size={17} />
-                  <div>
-                    {reply}
-                    {voice === "Error" && (
-                      <button onClick={toggleMicrophone}>Try microphone again</button>
-                    )}
-                  </div>
+                  <div>{reply}</div>
                 </div>
               )}
-              <form
-                className="voice-input"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  processInput();
+              <div className="suggestion-label">Try saying</div>
+              <button
+                className="prompt-chip"
+                onClick={() => {
+                  updateCommand(demoPrompt);
+                  commandField.current?.focus({ preventScroll: true });
                 }}
               >
-                <textarea
-                  aria-label="Voice transcript or typed request"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder={
-                    language === "हिन्दी"
-                      ? "यहाँ अपना अनुरोध बोलें या लिखें…"
-                      : "Type here, or dictate with Wispr Flow…"
-                  }
-                  rows={2}
-                />
-                <div className="input-actions">
-                  <span>
-                    <Icon name="keyboard" size={14} /> Wispr Flow compatible
-                  </span>
-                  <button
-                    type="submit"
-                    aria-label="Process request"
-                    disabled={!text.trim() || voice === "Processing"}
-                  >
-                    <Icon name="arrow" size={18} />
-                  </button>
-                </div>
-              </form>
-              <div className="voice-footer">
-                <span>
-                  <Icon name="shield" size={13} /> You’re always in control. Actions need your
-                  confirmation.
-                </span>
-              </div>
+                <Icon name="spark" size={14} />
+                <span>“{demoPrompt}”</span>
+              </button>
             </section>
             <div className="right-column">
               <section className="quick-actions card">
@@ -1388,17 +1931,10 @@ export default function App() {
                           title: "Register a patient",
                           desc: "Welcome someone new",
                           action: () => {
-                            setBooking({
-                              ...rahul,
-                              id: "",
-                              name: "",
-                              phone: "",
-                              age: 0,
-                              doctor: defaultBookingDoctor?.name || "",
-                              session: preferredSession(defaultBookingDoctor)?.label || "",
-                            });
+                            setBooking(blankPatient);
+                            setBookingAppointmentId(null);
                             setBookingPatientId("");
-                            if (defaultBookingDoctor) setBookingDoctorId(defaultBookingDoctor.id);
+                            setBookingStep(0);
                             setFormError("");
                             setModal("register");
                           },
@@ -1454,10 +1990,7 @@ export default function App() {
                             icon: "pill",
                             title: "Request more stock",
                             desc: "Keep essential medicines ready",
-                            action: () => {
-                              setFormError("");
-                              setModal("stock");
-                            },
+                            action: () => openStock(),
                           },
                         ]
                   ).map((action) => (
@@ -1474,178 +2007,118 @@ export default function App() {
                   ))}
                 </div>
               </section>
-              {role === "Pharmacy Only" ? (
-                <section className="journey-card standalone-pharmacy">
-                  <div className="journey-heading">
-                    <span className="tiny-icon">
-                      <Icon name="shield" size={16} />
-                    </span>
-                    <h3>Independent pharmacy mode</h3>
-                  </div>
-                  <p>
-                    Your inventory and dispensing, without clinic appointments or consultation
-                    tools.
-                  </p>
-                  <div className="inline-message">
-                    <Icon name="help" size={16} />
-                    Always contact the prescribing doctor before dispensing an alternative medicine.
-                  </div>
-                  <button className="journey-link" onClick={() => navigate("Prescriptions")}>
-                    Open dispensing workspace
-                    <Icon name="arrow" size={15} />
-                  </button>
-                </section>
-              ) : (
-                <section className="journey-card">
-                  <div className="journey-heading">
-                    <span className="tiny-icon">
-                      <Icon name="activity" size={16} />
-                    </span>
-                    <h3>One patient. Connected care.</h3>
-                    <span className="demo-tag">DEMO</span>
-                  </div>
-                  <p>Follow Rahul’s journey across your clinic.</p>
-                  <div className="journey-steps">
-                    {[
-                      {
-                        label: "Reception",
-                        done: booked,
-                        role: "Reception" as Role,
-                        icon: "calendar",
-                      },
-                      { label: "Doctor", done: prescribed, role: "Doctor" as Role, icon: "heart" },
-                      {
-                        label: "Pharmacy",
-                        done: dispensed,
-                        role: "Pharmacy" as Role,
-                        icon: "pill",
-                      },
-                    ].map((step, i) => (
-                      <div className="journey-step" key={step.label}>
-                        <button
-                          className={`${step.done ? "done" : ""} ${role === step.role ? "current" : ""}`}
-                          onClick={() => switchRole(step.role)}
-                          aria-label={`Switch to ${step.label}`}
-                        >
-                          <Icon name={step.done ? "check" : step.icon} size={16} />
-                        </button>
-                        <span>{step.label}</span>
-                        {i < 2 && <i className={step.done ? "complete" : ""} />}
-                      </div>
-                    ))}
-                  </div>
-                  <button
-                    className="journey-link"
-                    onClick={() => {
-                      if (!booked) {
-                        switchRole("Reception");
-                        startBooking();
-                      } else if (!prescribed && rahulPatient) {
-                        switchRole("Doctor");
-                        openConsultation(rahulPatient);
-                      } else {
-                        switchRole("Pharmacy");
-                        setTab("Prescriptions");
-                        if (rahulPatient) setSelected(rahulPatient);
-                      }
-                    }}
-                  >
-                    {!booked
-                      ? "Start with Rahul Verma"
-                      : !prescribed
-                        ? "Continue to consultation"
-                        : !dispensed
-                          ? "Continue to pharmacy"
-                          : "View completed journey"}
-                    <Icon name="arrow" size={15} />
-                  </button>
-                </section>
-              )}
             </div>
           </div>
 
           {tab === "Consultation" && selected && (
             <section className="card detail-card">
               <SectionTitle
-                title={`Consultation · ${selected.name}`}
-                subtitle={`${selected.id}  ·  ${selected.age} years / ${selected.sex}  ·  ${selected.doctor}  ·  ${selected.session}`}
+                title={"Consultation · " + selected.name}
+                subtitle={
+                  selected.displayId +
+                  " · " +
+                  selected.age +
+                  " years / " +
+                  selected.sex +
+                  " · " +
+                  selected.doctor +
+                  " · " +
+                  selected.appointmentDate +
+                  " · " +
+                  selected.session
+                }
               >
-                <Badge>{activeRx ? activeRx.status : "In consultation"}</Badge>
+                <Badge>{activeRx ? statusLabel(activeRx.status) : "In consultation"}</Badge>
               </SectionTitle>
               <div className="editor-header">
                 <h4>Prescription editor</h4>
-                <span>Review every field before approving.</span>
+                <span>Enter the dose in whole tablets and the duration in days.</span>
               </div>
               {rx.map((item, index) => (
                 <div className="rx-editor" key={index}>
-                  {(
-                    [
-                      { label: "Medicine", field: "medicine" },
-                      { label: "Dosage", field: "dosage" },
-                      { label: "Frequency", field: "frequency" },
-                      { label: "Food instructions", field: "food" },
-                      { label: "Duration", field: "duration" },
-                      { label: "Qty", field: "quantity" },
-                    ] as const
-                  ).map(({ label, field }) => (
-                    <label key={field}>
-                      {label}
-                      {field === "medicine" ? (
-                        <select
-                          value={item.medicine}
-                          disabled={!!activeRx}
-                          onChange={(e) =>
-                            setRx(
-                              rx.map((i, n) =>
-                                n === index ? { ...i, medicine: e.target.value } : i,
-                              ),
-                            )
-                          }
-                        >
-                          {store.medicines.map((m) => (
-                            <option key={m.name}>{m.name}</option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          type={field === "quantity" ? "number" : "text"}
-                          min={1}
-                          value={item[field]}
-                          disabled={!!activeRx}
-                          onChange={(e) =>
-                            setRx(
-                              rx.map((i, n) =>
-                                n === index
-                                  ? {
-                                      ...i,
-                                      [field]:
-                                        field === "quantity"
-                                          ? Number(e.target.value)
-                                          : e.target.value,
-                                    }
-                                  : i,
-                              ),
-                            )
-                          }
-                        />
-                      )}
-                    </label>
-                  ))}
-                  {!activeRx && (
+                  <label>
+                    Medicine
+                    <select
+                      value={item.medicineId}
+                      disabled={editingLocked || actionBusy}
+                      onChange={(event) => editRxItem(index, { medicineId: event.target.value })}
+                    >
+                      <option value="">Choose medicine</option>
+                      {store.medicines.map((medicine) => (
+                        <option key={medicine.id} value={medicine.id}>
+                          {medicine.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Dosage
+                    <input
+                      value={item.dosage}
+                      placeholder="e.g. 1 tablet"
+                      disabled={editingLocked || actionBusy}
+                      onChange={(event) => editRxItem(index, { dosage: event.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Frequency
+                    <select
+                      value={item.frequency}
+                      disabled={editingLocked || actionBusy}
+                      onChange={(event) => editRxItem(index, { frequency: event.target.value })}
+                    >
+                      <option value="">Choose frequency</option>
+                      {frequencies.map((frequency) => (
+                        <option key={frequency}>{frequency}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Food instructions
+                    <input
+                      value={item.food}
+                      disabled={editingLocked || actionBusy}
+                      onChange={(event) => editRxItem(index, { food: event.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Duration
+                    <input
+                      value={item.duration}
+                      placeholder="e.g. 3 days"
+                      disabled={editingLocked || actionBusy}
+                      onChange={(event) => editRxItem(index, { duration: event.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Qty
+                    <input value={item.quantity || ""} readOnly />
+                  </label>
+                  {!editingLocked && (
                     <button
                       className="icon-btn danger"
                       aria-label="Remove medicine"
-                      onClick={() => setRx(rx.filter((_, n) => n !== index))}
+                      disabled={actionBusy}
+                      onClick={() => {
+                        setRx((current) => current.filter((_, row) => row !== index));
+                        setDraftDirty(true);
+                      }}
                     >
                       <Icon name="close" size={16} />
                     </button>
                   )}
                 </div>
               ))}
-              {!activeRx && (
-                <button className="text-button" onClick={() => setRx([...rx, { ...blankItem }])}>
-                  <Icon name="plus" size={16} />
-                  Add medicine
+              {!editingLocked && (
+                <button
+                  className="text-button"
+                  disabled={actionBusy || rx.length >= 20}
+                  onClick={() => {
+                    setRx((current) => [...current, { ...blankItem }]);
+                    setDraftDirty(true);
+                  }}
+                >
+                  <Icon name="plus" size={16} /> Add medicine
                 </button>
               )}
               <div className="form-grid advice-fields">
@@ -1653,32 +2126,59 @@ export default function App() {
                   Precautions & advice
                   <textarea
                     value={advice}
-                    placeholder="Only advice explicitly dictated by the doctor"
-                    disabled={!!activeRx}
-                    onChange={(e) => setAdvice(e.target.value)}
+                    disabled={editingLocked || actionBusy}
+                    onChange={(event) => {
+                      setAdvice(event.target.value);
+                      setDraftDirty(true);
+                    }}
                   />
                 </label>
                 <label>
-                  Recommended tests & treatments
+                  Recommended tests
                   <textarea
                     value={tests}
-                    placeholder="Add tests or treatments explicitly recommended"
-                    disabled={!!activeRx}
-                    onChange={(e) => setTests(e.target.value)}
+                    disabled={editingLocked || actionBusy}
+                    onChange={(event) => {
+                      setTests(event.target.value);
+                      setDraftDirty(true);
+                    }}
                   />
                 </label>
               </div>
               <div className="card-actions">
                 <span>
                   <Icon name="shield" size={15} />
-                  {activeRx
+                  {editingLocked
                     ? "Approved prescription is visible to pharmacy."
-                    : "Not shared with pharmacy until you approve."}
+                    : draftDirty
+                      ? "Save these changes before approving."
+                      : "Pharmacy receives the prescription after you approve."}
                 </span>
-                {!activeRx && (
-                  <Button icon="check" onClick={() => setConfirmation("approve")}>
-                    Approve prescription
-                  </Button>
+                {!editingLocked && (
+                  <div className="button-row">
+                    {activeRx && (
+                      <Button secondary disabled={actionBusy} onClick={() => removeDraft(activeRx)}>
+                        Delete draft
+                      </Button>
+                    )}
+                    <Button secondary disabled={actionBusy} onClick={saveDraft}>
+                      Save draft
+                    </Button>
+                    <Button
+                      icon="check"
+                      disabled={
+                        actionBusy || draftDirty || !activeRx || activeRx.revision !== draftRevision
+                      }
+                      onClick={() => {
+                        if (activeRx) {
+                          setFormError("");
+                          setConfirmation({ kind: "approve", prescription: activeRx });
+                        }
+                      }}
+                    >
+                      Approve prescription
+                    </Button>
+                  </div>
                 )}
               </div>
             </section>
@@ -1688,11 +2188,15 @@ export default function App() {
             <section className="card records-card">
               <SectionTitle
                 title={
-                  tab === "Patients"
-                    ? "Patient directory"
-                    : isDoctor
-                      ? "Today’s patient queue"
-                      : "Today’s appointments"
+                  tab === "Patient history"
+                    ? "Appointment history · " + historyPatient?.name
+                    : tab === "Patients"
+                      ? "Patient directory"
+                      : isDoctor
+                        ? "Patient queue"
+                        : tab === "Overview"
+                          ? "Today’s appointments"
+                          : "Appointments"
                 }
                 subtitle={
                   tab === "Patients"
@@ -1703,17 +2207,30 @@ export default function App() {
                 }
               >
                 <div className="table-heading-actions">
+                  {isDoctor && (
+                    <label>
+                      Queue date{" "}
+                      <input
+                        type="date"
+                        value={queueDate}
+                        onChange={(event) => {
+                          if (event.target.value) setQueueDate(event.target.value);
+                        }}
+                      />
+                    </label>
+                  )}
                   <button
                     className="text-button"
                     onClick={() => {
                       if (isDoctor) navigate("Patient queue");
                       else {
-                        navigate("Appointments");
+                        navigate(tab === "Patient history" ? "Patients" : "Appointments");
                         setFilter("All appointments");
                       }
                     }}
                   >
-                    View all <Icon name="arrow" size={14} />
+                    {tab === "Patient history" ? "Back to patients" : "View all"}{" "}
+                    <Icon name="arrow" size={14} />
                   </button>
                   <Button
                     secondary
@@ -1721,7 +2238,7 @@ export default function App() {
                     onClick={() =>
                       isDoctor
                         ? setToast("Select a patient below to start their consultation.")
-                        : startBooking()
+                        : startBooking(historyPatient ?? undefined)
                     }
                   >
                     {isDoctor ? "Start consultation" : "Book appointment"}
@@ -1747,7 +2264,7 @@ export default function App() {
                             : "All appointments"
                         : t}
                       {t === "All appointments" && (
-                        <span>{isReception ? filteredPatients.length : store.patients.length}</span>
+                        <span>{isReception ? receptionRows.length : doctorQueue.length}</span>
                       )}
                     </button>
                   ))}
@@ -1782,7 +2299,7 @@ export default function App() {
                             <span>
                               <strong>{p.name}</strong>
                               <small>
-                                {isReceptionRow(p) ? p.displayId : p.id} <b>·</b> {p.age} yrs, {p.sex}
+                                {p.displayId} <b>·</b> {p.age} yrs, {p.sex}
                               </small>
                             </span>
                           </div>
@@ -1807,11 +2324,9 @@ export default function App() {
                           <small className="table-subtext">
                             {tab === "Patients"
                               ? "Patient record"
-                              : isReceptionRow(p) && p.appointmentDate === getClinicDate()
+                              : p.appointmentDate === getClinicDate()
                                 ? "Today"
-                                : isReceptionRow(p)
-                                  ? p.appointmentDate
-                                  : "—"}
+                                : (p.appointmentDate ?? "—")}
                           </small>
                         </td>
                         <td>
@@ -1830,17 +2345,88 @@ export default function App() {
                           </Badge>
                         </td>
                         <td>
-                          <button
-                            className="row-button"
-                            aria-label={isDoctor ? `Consult ${p.name}` : `Book ${p.name}`}
-                            onClick={() =>
-                              isDoctor
-                                ? openConsultation(p)
-                                : startBooking(p, isReceptionRow(p) ? p.patientId : undefined)
-                            }
-                          >
-                            <Icon name="chevron" size={16} />
-                          </button>
+                          {isDoctor ? (
+                            <button
+                              className="row-button"
+                              disabled={actionBusy || receptionLoading}
+                              aria-label={"Consult " + p.name}
+                              onClick={() => openConsultation(p)}
+                            >
+                              <Icon name="chevron" size={16} />
+                            </button>
+                          ) : tab === "Patients" ? (
+                            <div className="button-row">
+                              <button
+                                className="text-button"
+                                aria-label={"Edit " + p.name}
+                                disabled={actionBusy || receptionLoading}
+                                onClick={() => openPatientEditor(p)}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                className="text-button"
+                                onClick={() => {
+                                  navigate("Patient history");
+                                  setFilter("All appointments");
+                                  setHistoryPatient(p);
+                                }}
+                              >
+                                History
+                              </button>
+                              <button
+                                className="row-button"
+                                aria-label={"Book " + p.name}
+                                onClick={() => startBooking(p, p.patientId)}
+                              >
+                                <Icon name="chevron" size={16} />
+                              </button>
+                            </div>
+                          ) : (
+                            !["Cancelled", "Completed"].includes(p.status) && (
+                              <div className="button-row">
+                                <button
+                                  className="text-button"
+                                  disabled={
+                                    actionBusy ||
+                                    p.status === "In consultation" ||
+                                    (!!p.prescriptionStatus && p.prescriptionStatus !== "cancelled")
+                                  }
+                                  onClick={() => {
+                                    const appointment = receptionAppointments.find(
+                                      (entry) => entry.id === p.id,
+                                    );
+                                    if (appointment) startBooking(p, p.patientId, appointment);
+                                  }}
+                                >
+                                  Reschedule
+                                </button>
+                                <button
+                                  className="text-button"
+                                  disabled={
+                                    actionBusy ||
+                                    ["approved", "partially_dispensed"].includes(
+                                      p.prescriptionStatus ?? "",
+                                    )
+                                  }
+                                  onClick={() => {
+                                    if (
+                                      window.confirm(
+                                        "Cancel this OPD appointment for " + p.name + "?",
+                                      )
+                                    ) {
+                                      void runAction(
+                                        () => cancelAppointment(p.id),
+                                        "Appointment cancelled",
+                                      );
+                                    }
+                                  }}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            )
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -1868,7 +2454,8 @@ export default function App() {
               </div>
               <div className="table-footer">
                 <span>
-                  Showing {filteredPatients.length} {isDoctor ? "patients" : "appointments"}
+                  Showing {filteredPatients.length}{" "}
+                  {tab === "Patients" ? "patients" : "appointments"}
                   <span className="footer-dot">·</span>All times in IST
                 </span>
                 <span>
@@ -1885,14 +2472,7 @@ export default function App() {
                 title="Medicine inventory"
                 subtitle="The right medicine, at the right time."
               >
-                <Button
-                  secondary
-                  icon="plus"
-                  onClick={() => {
-                    setFormError("");
-                    setModal("stock");
-                  }}
-                >
+                <Button secondary icon="plus" onClick={() => openStock()}>
                   Request stock
                 </Button>
               </SectionTitle>
@@ -1949,14 +2529,7 @@ export default function App() {
                           </Badge>
                         </td>
                         <td>
-                          <button
-                            className="text-button"
-                            onClick={() => {
-                              setStockName(m.name);
-                              setFormError("");
-                              setModal("stock");
-                            }}
-                          >
+                          <button className="text-button" onClick={() => openStock(m.id)}>
                             Manage
                             <Icon name="chevron" size={14} />
                           </button>
@@ -1987,47 +2560,56 @@ export default function App() {
           {showPrescriptions && (
             <section className="card records-card">
               <SectionTitle
-                title={isDoctor ? "Approved prescriptions" : "Prescription fulfilment"}
+                title={isDoctor ? "Prescriptions" : "Prescription fulfilment"}
                 subtitle={
-                  role === "Pharmacy Only"
-                    ? "Contact the prescribing doctor before dispensing any alternative."
-                    : "Only doctor-approved prescriptions appear here."
+                  isDoctor
+                    ? "Drafts and approved prescriptions for the selected doctor."
+                    : "Only approved prescriptions appear here."
                 }
               />
               <div className="prescription-layout">
                 <div className="prescription-list">
-                  {store.prescriptions.length ? (
-                    store.prescriptions.map((p) => {
-                      const patient = store.patients.find((x) => x.id === p.patientId);
-                      return (
-                        <button
-                          className={selected?.id === patient?.id ? "selected-rx" : ""}
-                          key={p.patientId}
-                          onClick={() => patient && setSelected(patient)}
-                        >
-                          <Avatar name={patient?.name || ""} small />
-                          <span>
-                            <strong>{patient?.name}</strong>
-                            <small>
-                              {patient?.id} · {p.items.length} medicine
-                              {p.items.length > 1 ? "s" : ""}
-                            </small>
-                          </span>
-                          <Badge tone={p.status === "Dispensed" ? "neutral" : "green"}>
-                            {p.status}
-                          </Badge>
-                          <Icon name="chevron" size={15} />
-                        </button>
-                      );
-                    })
-                  ) : (
+                  {visiblePrescriptions.map((prescription) => {
+                    const appointment = receptionAppointments.find(
+                      (item) => item.id === prescription.appointmentId,
+                    );
+                    if (!appointment) return null;
+                    const patient = appointment.patient;
+                    return (
+                      <button
+                        className={selectedId === appointment.id ? "selected-rx" : ""}
+                        key={prescription.id}
+                        disabled={actionBusy}
+                        onClick={() => {
+                          if (isDoctor && prescription.status === "draft")
+                            openConsultation(receptionAppointment(appointment));
+                          else setSelectedId(appointment.id);
+                          setFormError("");
+                        }}
+                      >
+                        <Avatar name={patient.name} small />
+                        <span>
+                          <strong>{patient.name}</strong>
+                          <small>
+                            {patientDisplayId(patient.id)} · {appointment.scheduledAt.slice(0, 10)}{" "}
+                            · {appointment.session}
+                          </small>
+                        </span>
+                        <Badge tone={prescription.status === "approved" ? "green" : "neutral"}>
+                          {statusLabel(prescription.status)}
+                        </Badge>
+                        <Icon name="chevron" size={15} />
+                      </button>
+                    );
+                  })}
+                  {!visiblePrescriptions.length && (
                     <div className="empty-state">
                       <Icon name="file" size={28} />
-                      <h4>No approved prescriptions yet</h4>
-                      <p>Complete Rahul’s consultation in the Doctor workspace to continue.</p>
-                      <Button secondary onClick={() => switchRole("Doctor")}>
-                        Go to Doctor
-                      </Button>
+                      <h4>
+                        {isDoctor
+                          ? "No prescriptions for this doctor"
+                          : "No approved prescriptions yet"}
+                      </h4>
                     </div>
                   )}
                 </div>
@@ -2037,39 +2619,46 @@ export default function App() {
                       <div>
                         <h3>{selected.name}</h3>
                         <p>
-                          {selected.age} years · {selected.sex} · {selected.id}
+                          {selected.age} years · {selected.sex} · {selected.displayId}
                         </p>
                         <p>
-                          {selected.doctor} · {selected.session}
+                          {selected.doctor} · {selected.appointmentDate} · {selected.session}
                         </p>
                       </div>
-                      <Badge tone={activeRx.status === "Dispensed" ? "neutral" : "green"}>
-                        {activeRx.status}
+                      <Badge tone={activeRx.status === "approved" ? "green" : "neutral"}>
+                        {statusLabel(activeRx.status)}
                       </Badge>
                     </div>
-                    {activeRx.items.map((i, idx) => {
-                      const original = store.medicines.find((m) => m.name === i.medicine);
-                      const actual =
-                        i.medicine === "Crocin 500" && activeRx.substitution === "approved"
-                          ? store.medicines.find((m) => m.name === "Calpol 500")
-                          : original;
-                      const enough = (actual?.qty || 0) >= i.quantity;
-                      const alternative = store.medicines.find(
-                        (m) =>
-                          m.name !== original?.name &&
-                          m.salt === original?.salt &&
-                          m.strength === original?.strength &&
-                          m.form === original?.form &&
-                          m.qty >= i.quantity,
+                    {activeRx.items.map((item) => {
+                      const original = store.medicines.find(
+                        (medicine) => medicine.id === item.medicineId,
+                      );
+                      if (!original) return null;
+                      const line = dispenseLines.find((entry) => entry.id === item.id)!;
+                      const actual = store.medicines.find(
+                        (medicine) => medicine.id === line.medicineId,
+                      );
+                      const enough =
+                        (actual?.qty ?? 0) >= (requiredStock.get(line.medicineId) ?? item.quantity);
+                      const decision = selectedSubstitutions.find(
+                        (request) => request.itemId === item.id,
+                      );
+                      const alternatives = store.medicines.filter(
+                        (medicine) =>
+                          medicine.id !== original.id &&
+                          medicine.salt === original.salt &&
+                          medicine.strength === original.strength &&
+                          medicine.form === original.form &&
+                          medicine.qty >= (requiredStock.get(medicine.id) ?? 0) + item.quantity,
                       );
                       return (
-                        <div className="medicine-detail" key={idx}>
+                        <div className="medicine-detail" key={item.id}>
                           <div>
-                            <strong>{i.medicine}</strong>
+                            <strong>{original.name}</strong>
                             <Badge
-                              tone={enough || activeRx.status === "Dispensed" ? "green" : "red"}
+                              tone={enough || activeRx.status === "dispensed" ? "green" : "red"}
                             >
-                              {activeRx.status === "Dispensed"
+                              {activeRx.status === "dispensed"
                                 ? "Dispensed"
                                 : enough
                                   ? "Available"
@@ -2077,54 +2666,64 @@ export default function App() {
                             </Badge>
                           </div>
                           <p>
-                            {i.dosage} · {i.frequency} · {i.food} · {i.duration}
+                            {[item.dosage, item.frequency, item.food, item.duration]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </p>
-                          <small>Quantity to dispense: {i.quantity} tablets</small>
-                          {activeRx.substitution === "approved" && i.medicine === "Crocin 500" && (
+                          <small>
+                            Quantity to dispense: {item.quantity} {original.form.toLowerCase()}
+                            {item.quantity === 1 ? "" : "s"}
+                          </small>
+                          {decision?.status === "approved" && (
                             <div className="inline-message success">
-                              <Icon name="check" size={16} />
-                              Doctor approved: Calpol 500 · Paracetamol · 500 mg · Tablet
+                              <Icon name="check" size={16} /> Doctor approved {actual?.name} for
+                              this item
                             </div>
                           )}
-                          {!enough && activeRx.status !== "Dispensed" && (
-                            <div className="substitution-box">
-                              <h4>
-                                {alternative
-                                  ? `Matching alternative: ${alternative.name}`
-                                  : "No matching alternative in stock"}
-                              </h4>
-                              {alternative && (
-                                <p>
-                                  {alternative.salt} · {alternative.strength} · {alternative.form} ·{" "}
-                                  {alternative.qty} tablets
-                                </p>
-                              )}
-                              {role === "Pharmacy Only" ? (
-                                <p className="warning-text">
-                                  Contact the prescribing doctor before dispensing an alternative.
-                                  No automatic substitution is permitted.
-                                </p>
-                              ) : alternative && i.medicine === "Crocin 500" ? (
-                                activeRx.substitution === "pending" ? (
-                                  <Badge tone="amber">Awaiting doctor approval</Badge>
-                                ) : activeRx.substitution === "rejected" ? (
-                                  <div className="inline-message error">
-                                    Alternative rejected by doctor. Request original medicine stock.
-                                  </div>
+                          {decision?.status === "pending" && (
+                            <Badge tone="amber">Awaiting doctor approval</Badge>
+                          )}
+                          {decision?.status === "rejected" && (
+                            <Badge tone="red">Previous candidate rejected</Badge>
+                          )}
+                          {isPharmacy &&
+                            !enough &&
+                            activeRx.status === "approved" &&
+                            decision?.status !== "pending" && (
+                              <div className="substitution-box">
+                                {decision?.status === "approved" || !alternatives.length ? (
+                                  <p>Wait for stock of the authorized medicine.</p>
                                 ) : (
-                                  <Button
-                                    secondary
-                                    onClick={() => requestSubstitution(activeRx)}
-                                    icon="shield"
-                                  >
-                                    Request doctor approval
-                                  </Button>
-                                )
-                              ) : (
-                                <p>Request additional stock to fulfil this prescription.</p>
-                              )}
-                            </div>
-                          )}
+                                  alternatives.map((medicine) => (
+                                    <div key={medicine.id}>
+                                      <h4>Matching alternative: {medicine.name}</h4>
+                                      <p>
+                                        {medicine.salt} · {medicine.strength} · {medicine.form} ·{" "}
+                                        {medicine.qty} in stock
+                                      </p>
+                                      <Button
+                                        secondary
+                                        icon="shield"
+                                        disabled={actionBusy}
+                                        onClick={() =>
+                                          void runAction(
+                                            () =>
+                                              proposeSubstitution(
+                                                activeRx.id,
+                                                item.id,
+                                                medicine.id,
+                                              ),
+                                            "Substitution request sent to the assigned doctor",
+                                          )
+                                        }
+                                      >
+                                        Request approval for {medicine.name}
+                                      </Button>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            )}
                         </div>
                       );
                     })}
@@ -2140,10 +2739,18 @@ export default function App() {
                         <p>{activeRx.tests}</p>
                       </div>
                     )}
-                    {isPharmacy && activeRx.status !== "Dispensed" && (
+                    {isPharmacy && activeRx.status === "approved" && (
                       <div className="card-actions">
-                        <span>Stock changes only after confirmation.</span>
-                        <Button icon="check" onClick={() => setConfirmation("dispense")}>
+                        <span>
+                          {canDispense
+                            ? "Stock changes only after confirmation."
+                            : "Resolve pending approvals or insufficient stock first."}
+                        </span>
+                        <Button
+                          icon="check"
+                          disabled={actionBusy || !canDispense}
+                          onClick={() => openDispense(activeRx, dispenseLines)}
+                        >
                           Confirm dispensing
                         </Button>
                       </div>
@@ -2158,7 +2765,7 @@ export default function App() {
             <section className="card detail-card">
               <SectionTitle
                 title="Medicine-substitution approvals"
-                subtitle="A matching ingredient is not an approval. The decision is yours."
+                subtitle="Review the proposed medicine and the original prescription item."
               />
               <div className="table-tabs inbox-tabs">
                 <button
@@ -2174,99 +2781,84 @@ export default function App() {
                   Decision history
                 </button>
               </div>
-              {store.prescriptions
-                .filter((p) =>
-                  approvalFilter
-                    ? p.substitution && p.substitution !== "pending"
-                    : p.substitution === "pending",
-                )
-                .map((p) => (
-                  <div className="approval-card" key={p.patientId}>
-                    <div className="rx-patient-heading">
-                      <div>
-                        <h3>{store.patients.find((x) => x.id === p.patientId)?.name}</h3>
-                        <p>Requested by pharmacy · {p.patientId}</p>
-                      </div>
-                      <Badge
-                        tone={
-                          p.substitution === "pending"
-                            ? "amber"
-                            : p.substitution === "approved"
+              {doctorSubstitutions
+                .filter((request) => (request.status !== "pending") === approvalFilter)
+                .map((request) => {
+                  const prescription = store.prescriptions.find(
+                    (item) => item.id === request.prescriptionId,
+                  );
+                  const appointment = receptionAppointments.find(
+                    (item) => item.id === prescription?.appointmentId,
+                  );
+                  const original = store.medicines.find(
+                    (item) => item.id === request.originalMedicineId,
+                  );
+                  const proposed = store.medicines.find(
+                    (item) => item.id === request.proposedMedicineId,
+                  );
+                  const line = prescription?.items.find((item) => item.id === request.itemId);
+                  if (!appointment || !original || !proposed || !line) return null;
+                  return (
+                    <div className="approval-card" key={request.id}>
+                      <div className="rx-patient-heading">
+                        <div>
+                          <h3>{appointment.patient.name}</h3>
+                          <p>
+                            {patientDisplayId(appointment.patientId)} ·{" "}
+                            {appointment.scheduledAt.slice(0, 10)} · {appointment.session}
+                          </p>
+                        </div>
+                        <Badge
+                          tone={
+                            request.status === "approved"
                               ? "green"
-                              : "red"
-                        }
-                      >
-                        {p.substitution}
-                      </Badge>
-                    </div>
-                    <div className="alternative-comparison">
-                      <div>
-                        <small>ORIGINAL MEDICINE</small>
-                        <h4>Crocin 500</h4>
-                        <p>Paracetamol · 500 mg · Tablet</p>
-                        <Badge tone="red">0 tablets in stock</Badge>
-                      </div>
-                      <Icon name="arrow" />
-                      <div>
-                        <small>SUGGESTED ALTERNATIVE</small>
-                        <h4>Calpol 500</h4>
-                        <p>Paracetamol · 500 mg · Tablet</p>
-                        <Badge>
-                          {store.medicines.find((m) => m.name === "Calpol 500")?.qty} tablets in
-                          stock
+                              : request.status === "pending"
+                                ? "amber"
+                                : "red"
+                          }
+                        >
+                          {statusLabel(request.status)}
                         </Badge>
                       </div>
-                    </div>
-                    {p.substitution === "pending" && (
-                      <div className="card-actions">
-                        <span>Decision will be visible to pharmacy.</span>
-                        <div className="button-row">
-                          <Button
-                            secondary
-                            onClick={() => {
-                              update((s) => ({
-                                ...s,
-                                prescriptions: s.prescriptions.map((x) =>
-                                  x.patientId === p.patientId
-                                    ? { ...x, substitution: "rejected" }
-                                    : x,
-                                ),
-                              }));
-                              setToast("Substitution rejected. Pharmacy notified.");
-                            }}
-                          >
-                            Reject
-                          </Button>
-                          <Button
-                            icon="check"
-                            onClick={() => {
-                              update((s) => ({
-                                ...s,
-                                prescriptions: s.prescriptions.map((x) =>
-                                  x.patientId === p.patientId
-                                    ? { ...x, substitution: "approved" }
-                                    : x,
-                                ),
-                              }));
-                              setToast("Substitution approved. Pharmacy notified.");
-                            }}
-                          >
-                            Approve alternative
-                          </Button>
-                        </div>
+                      <div className="medicine-detail">
+                        <strong>Original: {original.name}</strong>
+                        <p>
+                          Proposed: {proposed.name} · {proposed.salt} · {proposed.strength} ·{" "}
+                          {proposed.form}
+                        </p>
+                        <small>
+                          Quantity requested: {line.quantity} · Stock available: {proposed.qty}
+                        </small>
                       </div>
-                    )}
-                  </div>
-                ))}
-              {!store.prescriptions.some((p) =>
-                approvalFilter
-                  ? p.substitution && p.substitution !== "pending"
-                  : p.substitution === "pending",
+                      {request.status === "pending" && (
+                        <div className="card-actions">
+                          <div className="button-row">
+                            <Button
+                              secondary
+                              disabled={actionBusy}
+                              onClick={() => decide(request, "rejected", proposed.name)}
+                            >
+                              Reject
+                            </Button>
+                            <Button
+                              icon="check"
+                              disabled={actionBusy || proposed.qty < line.quantity}
+                              onClick={() => decide(request, "approved", proposed.name)}
+                            >
+                              Approve {proposed.name}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              {!doctorSubstitutions.some(
+                (request) => (request.status !== "pending") === approvalFilter,
               ) && (
                 <div className="empty-state">
-                  <Icon name="shield" size={30} />
-                  <h4>{approvalFilter ? "No decisions yet" : "You’re all caught up"}</h4>
-                  <p>Pharmacy substitution requests will appear here.</p>
+                  <Icon name="shield" />
+                  <h4>{approvalFilter ? "No decisions yet" : "No pending requests"}</h4>
                 </div>
               )}
             </section>
@@ -2278,13 +2870,7 @@ export default function App() {
                 title="Supply requests"
                 subtitle="Requests stay pending until you confirm the stock has arrived."
               >
-                <Button
-                  icon="plus"
-                  onClick={() => {
-                    setFormError("");
-                    setModal("stock");
-                  }}
-                >
+                <Button icon="plus" onClick={() => openStock()}>
                   Request stock
                 </Button>
               </SectionTitle>
@@ -2303,37 +2889,44 @@ export default function App() {
                     <tbody>
                       {store.supplies.map((s) => (
                         <tr key={s.id}>
-                          <td>{s.id}</td>
+                          <td title={s.id}>{s.id.slice(0, 8).toUpperCase()}</td>
                           <td>
-                            <strong>{s.medicine}</strong>
+                            <strong>
+                              {
+                                store.medicines.find((medicine) => medicine.id === s.medicineId)
+                                  ?.name
+                              }
+                            </strong>
                           </td>
                           <td>{s.quantity} tablets</td>
                           <td>
-                            <Badge tone={s.status === "Pending" ? "amber" : "green"}>
-                              {s.status}
+                            <Badge tone={s.status === "pending" ? "amber" : "green"}>
+                              {statusLabel(s.status)}
                             </Badge>
                           </td>
                           <td>
-                            {s.status === "Pending" && (
+                            {["pending", "approved", "ordered"].includes(s.status) && (
                               <Button
                                 secondary
+                                disabled={actionBusy}
                                 onClick={() => {
+                                  const medicine = store.medicines.find(
+                                    (entry) => entry.id === s.medicineId,
+                                  );
                                   if (
-                                    !window.confirm(
-                                      `Confirm receipt of ${s.quantity} ${s.medicine} tablets? Inventory will increase.`,
+                                    window.confirm(
+                                      "Confirm receipt of " +
+                                        s.quantity +
+                                        " units of " +
+                                        medicine?.name +
+                                        "?",
                                     )
-                                  )
-                                    return;
-                                  update((prev) => ({
-                                    ...prev,
-                                    supplies: prev.supplies.map((x) =>
-                                      x.id === s.id ? { ...x, status: "Received" } : x,
-                                    ),
-                                    medicines: prev.medicines.map((m) =>
-                                      m.name === s.medicine ? { ...m, qty: m.qty + s.quantity } : m,
-                                    ),
-                                  }));
-                                  setToast("Stock received. Inventory updated.");
+                                  ) {
+                                    void runAction(
+                                      () => confirmStockReceipt(s.id),
+                                      "Stock received. Inventory updated.",
+                                    );
+                                  }
                                 }}
                               >
                                 Confirm receipt
@@ -2356,31 +2949,29 @@ export default function App() {
           )}
 
           <footer className="app-footer">
-            <div>
-              <span className="footer-brand">BoloCare</span>
-              <span>Speak once. Connected care.</span>
-            </div>
+            <span className="footer-brand">BoloCare</span>
+            <span>Demo data, Not for clinical use.</span>
             <span className="sync-indicator">
-              <span
-                className={`online-dot ${
-                  isReception ? (receptionError ? "offline" : "") : sync === "Local demo" ? "offline" : ""
-                }`}
-              />
-              {isReception
-                ? receptionError
-                  ? "Clinic API unavailable"
-                  : receptionLoading
-                    ? "Connecting to clinic API…"
-                    : "Connected to clinic API"
-                : sync === "Local demo"
-                  ? "Offline demo · changes saved on this device"
-                  : sync === "Connected"
-                    ? "Connected to Supabase"
-                    : sync === "Saving"
-                      ? "Saving changes…"
-                      : "Connecting…"}
-              <span className="footer-dot">·</span>Demo data only
+              <span className={"online-dot" + (receptionError ? " offline" : "")} />
+              {receptionError
+                ? "Clinic API unavailable"
+                : receptionLoading
+                  ? "Connecting to clinic API…"
+                  : "Connected to clinic API"}
             </span>
+            {store.resetEnabled && (
+              <Button
+                secondary
+                disabled={actionBusy}
+                onClick={() => {
+                  setResetText("");
+                  setFormError("");
+                  setModal("reset");
+                }}
+              >
+                Reset demo
+              </Button>
+            )}
           </footer>
         </main>
       </div>
@@ -2397,7 +2988,12 @@ export default function App() {
         </div>
       )}
       {modal && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!actionBusy && !bookingSaving) setModal(null);
+          }}
+        >
           <section
             className={`modal ${modal === "help" ? "wide-modal" : ""}`}
             role="dialog"
@@ -2408,40 +3004,47 @@ export default function App() {
             <button
               className="modal-close icon-btn"
               aria-label="Close dialog"
+              disabled={actionBusy || bookingSaving}
               onClick={() => setModal(null)}
             >
               <Icon name="close" />
             </button>
-            {(modal === "register" || modal === "booking") && (
+            {(modal === "register" || modal === "edit-patient" || modal === "booking") && (
               <>
                 <div className="modal-symbol">
-                  <Icon name={modal === "register" ? "users" : "calendar"} size={25} />
+                  <Icon name={modal === "booking" ? "calendar" : "users"} size={25} />
                 </div>
                 <div className="eyebrow">RECEPTION WORKSPACE</div>
                 <h2 id="modal-title">
                   {modal === "register"
                     ? "A warm welcome starts here."
-                    : bookingStep === 0
-                      ? "Let’s find the right OPD."
-                      : "Ready when you are."}
+                    : modal === "edit-patient"
+                      ? "Edit patient details"
+                      : bookingStep === 0
+                        ? "Let’s find the right OPD."
+                        : "Ready when you are."}
                 </h2>
                 <p className="modal-intro">
                   {modal === "register"
-                    ? "Enter patient details, or dictate into any field with Wispr Flow."
-                    : bookingStep === 0
-                      ? "Verify patient details and choose an available session."
-                      : "Review the complete appointment before confirming."}
+                    ? "Enter fictional patient details. You can dictate the name into the focused text field."
+                    : modal === "edit-patient"
+                      ? `Update the record for ${editingPatient ? patientDisplayId(editingPatient.id) : "this patient"}.`
+                      : bookingStep === 0
+                        ? "Verify patient details and choose an available session."
+                        : "Review the complete appointment before confirming."}
                 </p>
-                {bookingStep === 0 || modal === "register" ? (
+                {bookingStep === 0 || modal !== "booking" ? (
                   <>
                     <div className="form-grid">
                       <label className="full-width">
                         Full name
                         <input
                           autoFocus
+                          disabled={!!bookingAppointmentId || bookingSaving}
                           value={booking.name}
                           onChange={(e) => setBooking({ ...booking, name: e.target.value })}
                           placeholder="Patient’s full name"
+                          maxLength={120}
                         />
                       </label>
                       <label className="full-width">
@@ -2449,6 +3052,7 @@ export default function App() {
                         <div className="phone-input">
                           <span>+91</span>
                           <input
+                            disabled={!!bookingAppointmentId || bookingSaving}
                             inputMode="numeric"
                             maxLength={10}
                             value={booking.phone}
@@ -2463,6 +3067,7 @@ export default function App() {
                         Age
                         <input
                           type="number"
+                          disabled={!!bookingAppointmentId || bookingSaving}
                           min={1}
                           max={120}
                           value={booking.age || ""}
@@ -2474,15 +3079,17 @@ export default function App() {
                         Sex
                         <select
                           value={booking.sex}
+                          disabled={!!bookingAppointmentId || bookingSaving}
                           onChange={(e) => setBooking({ ...booking, sex: e.target.value })}
                         >
+                          <option value="">Choose sex</option>
                           <option>Male</option>
                           <option>Female</option>
                           <option>Other</option>
                         </select>
                       </label>
                     </div>
-                    {duplicateNeedsReview && duplicate && (
+                    {modal !== "edit-patient" && duplicateNeedsReview && duplicate && (
                       <div className="duplicate-warning">
                         <Icon name="users" size={20} />
                         <div>
@@ -2515,11 +3122,28 @@ export default function App() {
                     {modal === "booking" && (
                       <>
                         <label className="standalone-label">
+                          Appointment date
+                          <input
+                            type="date"
+                            min={getClinicDate()}
+                            value={bookingDate}
+                            disabled={bookingSaving}
+                            onChange={(event) => {
+                              setBookingDate(event.target.value);
+                              setBooking((current) => ({ ...current, session: "" }));
+                              setFormError("");
+                            }}
+                          />
+                        </label>
+                        <label className="standalone-label">
                           Doctor
                           <select
                             value={bookingDoctorId}
+                            disabled={bookingSaving}
                             onChange={(e) => {
-                              const doctor = receptionDoctors.find((item) => item.id === e.target.value);
+                              const doctor = bookingDoctors.find(
+                                (item) => item.id === e.target.value,
+                              );
                               setBookingDoctorId(e.target.value);
                               if (doctor) {
                                 const nextSession = preferredSession(doctor);
@@ -2531,14 +3155,20 @@ export default function App() {
                               }
                             }}
                           >
-                            {receptionDoctors.map((doctor) => (
+                            <option value="">Choose doctor</option>
+                            {bookingDoctors.map((doctor) => (
                               <option key={doctor.id} value={doctor.id}>
                                 {doctor.name}
                               </option>
                             ))}
                           </select>
                         </label>
-                        <label className="standalone-label">Today’s OPD sessions</label>
+                        <label className="standalone-label">OPD sessions</label>
+                        {bookingDate && !bookingDoctors.length && (
+                          <div className="inline-message">
+                            No active doctors loaded for this date.
+                          </div>
+                        )}
                         <div className="session-options">
                           {(selectedBookingDoctor?.availableSessions || []).map((session) => (
                             <button
@@ -2559,7 +3189,9 @@ export default function App() {
                               <strong>{session.label}</strong>
                               <small>
                                 {session.code === "morning" ? "Morning" : "Afternoon"} ·{" "}
-                                {session.available ? `Available · ${session.bookedCount} booked` : "Unavailable"}
+                                {session.available
+                                  ? `Available · ${session.bookedCount} booked`
+                                  : "Unavailable"}
                               </small>
                               {booking.session === session.label && <Icon name="check" size={16} />}
                             </button>
@@ -2594,7 +3226,9 @@ export default function App() {
                     </div>
                     <div>
                       <span>Appointment</span>
-                      <strong>Today · {booking.session}</strong>
+                      <strong>
+                        {bookingDate} · {booking.session}
+                      </strong>
                     </div>
                     <div>
                       <span>Clinic</span>
@@ -2610,6 +3244,7 @@ export default function App() {
                 <div className="modal-actions">
                   <Button
                     secondary
+                    disabled={bookingSaving}
                     onClick={() => (bookingStep ? setBookingStep(0) : setModal(null))}
                   >
                     {bookingStep ? "Back to edit" : "Cancel"}
@@ -2620,23 +3255,25 @@ export default function App() {
                       !receptionReady ||
                       receptionLoading ||
                       bookingSaving ||
-                      (modal === "booking" && !receptionDoctors.length)
+                      (modal === "booking" && !bookingDate)
                     }
                     onClick={() => {
-                      if (modal === "booking") {
-                        void confirmBooking();
-                        return;
-                      }
-                      void registerPatientAndContinue();
+                      if (modal === "booking") void confirmBooking();
+                      else if (modal === "edit-patient") void savePatientEdit();
+                      else void registerPatientAndContinue();
                     }}
                   >
                     {bookingSaving
                       ? "Saving…"
                       : modal === "register"
-                      ? "Register & continue"
-                      : bookingStep
-                        ? "Confirm appointment"
-                        : "Review appointment"}
+                        ? "Register & continue"
+                        : modal === "edit-patient"
+                          ? "Save changes"
+                          : bookingStep
+                            ? bookingAppointmentId
+                              ? "Confirm reschedule"
+                              : "Confirm appointment"
+                            : "Review appointment"}
                   </Button>
                 </div>
                 <p className="demo-note">
@@ -2651,7 +3288,7 @@ export default function App() {
                 </div>
                 <h2 id="modal-title">You’re all booked.</h2>
                 <p className="modal-intro">
-                  The appointment is confirmed and in the doctor’s queue.
+                  The appointment is confirmed for {lastBooked?.scheduledAt.slice(0, 10)}.
                 </p>
                 <div className="invoice-preview">
                   <div className="invoice-brand">
@@ -2676,7 +3313,9 @@ export default function App() {
                     </div>
                     <div>
                       <span>Appointment session</span>
-                      <strong>{booking.session}</strong>
+                      <strong>
+                        {lastBooked?.scheduledAt.slice(0, 10)} · {booking.session}
+                      </strong>
                     </div>
                   </div>
                 </div>
@@ -2691,7 +3330,7 @@ export default function App() {
                     onClick={() => {
                       const blob = new Blob(
                         [
-                          `BOLOCARE — APPOINTMENT SLIP\nPatient name: ${booking.name}\nAge: ${booking.age}\nSex: ${booking.sex}\nDoctor name: ${booking.doctor}\nAppointment session: ${booking.session}`,
+                          `BOLOCARE — APPOINTMENT SLIP\nPatient name: ${booking.name}\nAge: ${booking.age}\nSex: ${booking.sex}\nDoctor name: ${booking.doctor}\nAppointment: ${lastBooked?.scheduledAt.slice(0, 10)} · ${booking.session}`,
                         ],
                         { type: "text/plain" },
                       );
@@ -2708,9 +3347,7 @@ export default function App() {
                   <Button
                     icon="arrow"
                     onClick={() => {
-                      setModal(null);
-                      switchRole("Doctor");
-                      setTab("Patient queue");
+                      if (lastBooked) openDoctorQueue(lastBooked);
                     }}
                   >
                     Go to doctor’s queue
@@ -2720,60 +3357,98 @@ export default function App() {
             )}
             {modal === "stock" && (
               <>
-                <div className="modal-symbol">
-                  <Icon name="box" size={25} />
-                </div>
-                <h2 id="modal-title">Keep good care in stock.</h2>
-                <p className="modal-intro">
-                  Create a supply request. Stock increases only after receipt is confirmed.
-                </p>
+                <h2 id="modal-title">Request stock</h2>
+                <p className="modal-intro">Inventory increases when you confirm receipt.</p>
                 <label className="standalone-label">
                   Medicine
-                  <select value={stockName} onChange={(e) => setStockName(e.target.value)}>
-                    {store.medicines.map((m) => (
-                      <option key={m.name}>{m.name}</option>
+                  <select
+                    value={stockMedicineId}
+                    onChange={(event) => setStockMedicineId(event.target.value)}
+                  >
+                    <option value="">Choose medicine</option>
+                    {store.medicines.map((medicine) => (
+                      <option key={medicine.id} value={medicine.id}>
+                        {medicine.name}
+                      </option>
                     ))}
                   </select>
                 </label>
                 <label className="standalone-label">
-                  Quantity (tablets)
+                  Quantity
                   <input
                     type="number"
                     min={1}
                     max={10000}
-                    value={stockQty}
-                    onChange={(e) => setStockQty(Number(e.target.value))}
+                    value={stockQty || ""}
+                    onChange={(event) => setStockQty(Number(event.target.value))}
                   />
                 </label>
-                {formError && <div className="inline-message error">{formError}</div>}
+                {formError && (
+                  <div className="inline-message error" role="alert">
+                    {formError}
+                  </div>
+                )}
                 <div className="modal-actions">
-                  <Button secondary onClick={() => setModal(null)}>
+                  <Button secondary disabled={actionBusy} onClick={() => setModal(null)}>
                     Cancel
                   </Button>
                   <Button
-                    onClick={() => {
-                      if (!Number.isInteger(stockQty) || stockQty < 1 || stockQty > 10000) {
-                        setFormError("Enter a whole number from 1 to 10,000.");
-                        return;
-                      }
-                      update((s) => ({
-                        ...s,
-                        supplies: [
-                          ...s.supplies,
-                          {
-                            id: `SR-${Date.now().toString().slice(-6)}`,
-                            medicine: stockName,
-                            quantity: stockQty,
-                            status: "Pending",
-                          },
-                        ],
-                      }));
-                      setModal(null);
-                      setTab("Supply requests");
-                      setToast("Supply request created. Awaiting receipt.");
-                    }}
+                    disabled={actionBusy || !stockMedicineId || stockQty < 1}
+                    onClick={() =>
+                      void runAction(
+                        () => createStockRequest(stockMedicineId, stockQty),
+                        "Supply request created",
+                        () => {
+                          setModal(null);
+                          navigate("Supply requests");
+                        },
+                      )
+                    }
                   >
                     Create supply request
+                  </Button>
+                </div>
+              </>
+            )}
+            {modal === "reset" && (
+              <>
+                <h2 id="modal-title">Reset demo data?</h2>
+                <p className="modal-intro">
+                  This clears registrations, bookings, prescriptions and stock changes in this demo
+                  database and restores the fictional fixtures.
+                </p>
+                <label className="standalone-label">
+                  Enter RESET DEMO to confirm
+                  <input
+                    value={resetText}
+                    autoComplete="off"
+                    onChange={(event) => setResetText(event.target.value)}
+                  />
+                </label>
+                {formError && (
+                  <div className="inline-message error" role="alert">
+                    {formError}
+                  </div>
+                )}
+                <div className="modal-actions">
+                  <Button secondary disabled={actionBusy} onClick={() => setModal(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    disabled={actionBusy || resetText !== "RESET DEMO"}
+                    onClick={() =>
+                      void runAction(
+                        () => resetDemo(resetText),
+                        "Fictional demo data restored",
+                        () => {
+                          setModal(null);
+                          setLastBooked(null);
+                          switchRole("Reception");
+                        },
+                      )
+                    }
+                  >
+                    Restore demo data
                   </Button>
                 </div>
               </>
@@ -2785,7 +3460,7 @@ export default function App() {
                 <div className="notification-item">
                   <Icon name="calendar" />
                   <div>
-                    <strong>{store.patients.length} patient records today</strong>
+                    <strong>{patientCount} registered patients</strong>
                     <p>Check the appointment list for the latest queue.</p>
                   </div>
                 </div>
@@ -2812,36 +3487,34 @@ export default function App() {
                 </div>
                 <h2 id="modal-title">Less typing. More caring.</h2>
                 <p className="modal-intro">
-                  Use your browser’s microphone, or dictate with Wispr Flow into any text field.
-                  Review the transcript, then send it for interpretation.
+                  Open the Wispr Flow desktop app, focus the command field, and hold your Flow
+                  shortcut while you speak. On Windows the default is Ctrl + Win. Release it to run
+                  the dictated command. Press Enter to submit commands you type.
                 </p>
                 <div className="help-examples">
                   <div>
                     <Icon name="calendar" />
                     <h4>At reception</h4>
-                    <p>“Book Rahul Verma with Dr. Sharma.”</p>
+                    <p>“Register Demo Rao, phone number 0000009877, age 29, female.”</p>
+                    <p>“Book Rahul Verma with Dr. Sharma tomorrow afternoon.”</p>
                   </div>
                   <div>
                     <Icon name="heart" />
                     <h4>During consultation</h4>
-                    <p>
-                      “Prescribe Crocin 500, one tablet twice daily after food for five days.
-                      Recommend a blood test.”
-                    </p>
+                    <p>“Prescribe Cetzine, one tablet once daily after food for three days.”</p>
                   </div>
                   <div>
                     <Icon name="pill" />
                     <h4>In the pharmacy</h4>
-                    <p>“Check availability of Crocin 500.”</p>
+                    <p>“Check availability of Cetzine.”</p>
+                    <p>“Dispense prescription for Rahul Verma.”</p>
                   </div>
                 </div>
                 <div className="inline-message">
                   <Icon name="help" size={18} />
                   <span>
-                    This prototype interprets the example commands above and basic medicine
-                    instructions. It is not a clinical AI. Wispr Flow works through its installed
-                    desktop dictation app; no Wispr API is connected. Language selection changes
-                    microphone recognition, not the interface.
+                    The demo interprets specific English commands. Choose English in Wispr Flow when
+                    you dictate the examples above.
                   </span>
                 </div>
                 <h4 className="help-subtitle">When something isn’t clear</h4>
@@ -2857,15 +3530,15 @@ export default function App() {
                     ],
                     [
                       "Confusing numbers / missing information",
-                      "Edit extracted age, dose and quantity manually. Required details block approval.",
+                      "Review the transcript and correct the fields before saving the draft.",
                     ],
                     [
                       "Unavailable session / out-of-stock medicine",
                       "Choose an open OPD. Request stock or doctor approval for a matching alternative.",
                     ],
                     [
-                      "Permission denied / network failure",
-                      "Allow microphone access or type instead. Offline changes stay on this device.",
+                      "Dictation doesn’t appear",
+                      "Check that Wispr Flow is running and the command field is focused. You can also type your command.",
                     ],
                   ].map(([a, b]) => (
                     <div key={a}>
@@ -2881,17 +3554,23 @@ export default function App() {
         </div>
       )}
       {confirmation && (
-        <div className="modal-backdrop" onClick={() => setConfirmation(null)}>
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy.current) setConfirmation(null);
+          }}
+        >
           <section
             className="modal"
             role="dialog"
             aria-modal="true"
             aria-labelledby="confirm-title"
-            onClick={(e) => e.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
           >
             <button
               className="modal-close icon-btn"
               aria-label="Close confirmation"
+              disabled={actionBusy}
               onClick={() => setConfirmation(null)}
             >
               <Icon name="close" />
@@ -2900,27 +3579,68 @@ export default function App() {
               <Icon name="shield" size={26} />
             </div>
             <h2 id="confirm-title">
-              {confirmation === "approve"
-                ? "Approve this care plan?"
+              {confirmation.kind === "approve"
+                ? "Approve this prescription?"
                 : "Confirm medicine dispensing?"}
             </h2>
             <p className="modal-intro">
-              {confirmation === "approve"
-                ? `You are approving ${selected?.name}’s prescription as the consulting doctor. It will become visible to pharmacy immediately.`
-                : `Confirm that the medicines have been verified and handed to ${selected?.name}. Inventory will be reduced by the prescribed quantities.`}
+              {confirmation.kind === "approve"
+                ? "Approve the saved prescription for " +
+                  selected?.name +
+                  " and send it to pharmacy."
+                : "Confirm that these medicines were verified and handed to " +
+                  selected?.name +
+                  "."}
             </p>
-            <div className="inline-message">
-              <Icon name="help" size={17} />
-              {confirmation === "approve"
-                ? "Check medicine, strength, dose, duration and instructions before approving."
-                : "Unavailable medicines cannot be dispensed. Alternatives require explicit doctor approval."}
-            </div>
+            {confirmation.kind === "approve" ? (
+              <>
+                <ul>
+                  {confirmation.prescription.items.map((item) => (
+                    <li key={item.id}>
+                      {store.medicines.find((medicine) => medicine.id === item.medicineId)?.name} ·{" "}
+                      {[
+                        item.dosage,
+                        item.frequency,
+                        item.food,
+                        item.duration,
+                        `Qty ${item.quantity}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </li>
+                  ))}
+                </ul>
+                {confirmation.prescription.advice && (
+                  <p>
+                    <strong>Precautions &amp; advice</strong> {confirmation.prescription.advice}
+                  </p>
+                )}
+                {confirmation.prescription.tests && (
+                  <p>
+                    <strong>Recommended tests</strong> {confirmation.prescription.tests}
+                  </p>
+                )}
+              </>
+            ) : (
+              <ul>
+                {confirmation.items.map((item) => (
+                  <li key={item.id}>
+                    {item.name} · Qty {item.quantity}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {formError && (
+              <div className="inline-message error" role="alert">
+                {formError}
+              </div>
+            )}
             <div className="modal-actions">
-              <Button secondary onClick={() => setConfirmation(null)}>
+              <Button secondary disabled={actionBusy} onClick={() => setConfirmation(null)}>
                 Back to review
               </Button>
-              <Button icon="check" onClick={confirmation === "approve" ? approveRx : dispense}>
-                {confirmation === "approve"
+              <Button icon="check" disabled={actionBusy} onClick={confirmWorkflow}>
+                {confirmation.kind === "approve"
                   ? "Approve & send to pharmacy"
                   : "Confirm & update stock"}
               </Button>

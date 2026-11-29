@@ -4,10 +4,9 @@ services:
       context: ./backend
     environment:
       PORT: "3001"
+      HOST: 0.0.0.0
       DATABASE_PATH: ./data/bolocare.sqlite
-      FRONTEND_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
-    ports:
-      - "3001:3001"
+      ENABLE_DEMO_RESET: "true"
     volumes:
       - bolocare-data:/app/data
     healthcheck:
@@ -25,13 +24,11 @@ services:
   frontend:
     build:
       context: ./frontend
-      args:
-        VITE_API_BASE_URL: http://localhost:3001/api
     depends_on:
       backend:
         condition: service_healthy
     ports:
-      - "5173:5173"
+      - "${BOLOCARE_PORT:-8080}:80"
     restart: unless-stopped
 
 volumes:

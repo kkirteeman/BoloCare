@@ -29,6 +29,7 @@ COPY --from=build /app/dist ./dist
 COPY migrations ./migrations
 
 ENV PORT=3001 \
+    HOST=0.0.0.0 \
     DATABASE_PATH=./data/bolocare.sqlite \
     FRONTEND_ORIGINS=http://localhost:5173
 EXPOSE 3001

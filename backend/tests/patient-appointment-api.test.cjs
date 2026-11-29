@@ -156,12 +156,30 @@ test("patient, doctor, and appointment APIs validate, prevent conflicts, cancel,
     assert.equal(afterCancellation.response.status, 201);
     const persistedAppointmentId = afterCancellation.body.appointment.id;
 
+    const editedDetails = { ...patientPayload, name: "Updated Test Patient", age: 39 };
+    const putPatient = (changes) => request(api.baseUrl, `/patients/${patientId}`, {
+      method: "PUT",
+      body: JSON.stringify({ ...editedDetails, expectedUpdatedAt: registered.body.patient.updatedAt, ...changes }),
+    });
+    const duplicateEdit = await putPatient({ phone: "9000000201" });
+    assert.equal(duplicateEdit.response.status, 409);
+    assert.match(duplicateEdit.body.error, /another patient/);
+    const invalidEdit = await putPatient({ age: 121 });
+    assert.equal(invalidEdit.response.status, 400);
+    const edited = await putPatient({});
+    assert.equal(edited.response.status, 200);
+    assert.equal(edited.body.patient.id, patientId);
+    assert.equal(edited.body.patient.name, editedDetails.name);
+    assert.notEqual(edited.body.patient.updatedAt, registered.body.patient.updatedAt);
+    assert.equal((await putPatient({ name: "Stale edit" })).response.status, 409);
+
     await api.close();
     api = await startApi(databasePath);
 
     const persistedPatient = await request(api.baseUrl, `/patients/${patientId}`);
     assert.equal(persistedPatient.response.status, 200);
-    assert.equal(persistedPatient.body.patient.name, "Test Patient");
+    assert.equal(persistedPatient.body.patient.name, editedDetails.name);
+    assert.equal(persistedPatient.body.patient.age, editedDetails.age);
     const persistedAppointment = await request(
       api.baseUrl,
       `/appointments/${persistedAppointmentId}`,
@@ -169,6 +187,8 @@ test("patient, doctor, and appointment APIs validate, prevent conflicts, cancel,
     assert.equal(persistedAppointment.response.status, 200);
     assert.equal(persistedAppointment.body.appointment.status, "confirmed");
     assert.equal(persistedAppointment.body.appointment.doctor.name, "Dr. Iyer");
+    assert.equal(persistedAppointment.body.appointment.patient.id, patientId);
+    assert.equal(persistedAppointment.body.appointment.patient.name, editedDetails.name);
     const persistedCancellation = await request(api.baseUrl, `/appointments/${appointmentId}`);
     assert.equal(persistedCancellation.body.appointment.status, "cancelled");
   } finally {
