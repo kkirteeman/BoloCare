@@ -1,4 +1,4 @@
-# BoloCare
+# <img src="frontend/public/favicon.png" width="32" height="32" alt="" /> BoloCare
 
 BoloCare is a voice-first clinic workflow prototype for receptionists, doctors, and pharmacists. The React frontend and Express API share one SQLite database for patients, OPD bookings, prescriptions, substitutions, and inventory.
 

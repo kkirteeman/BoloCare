@@ -1513,18 +1513,19 @@ export default function App() {
         <a
           className="brand"
           href="#"
+          aria-label="BoloCare overview"
           onClick={(e) => {
             e.preventDefault();
             navigate("Overview");
           }}
         >
-          <span className="brand-mark">
-            <span />
-            <span />
-            <span />
-            <span />
-            <span />
-          </span>
+          <img
+            className="brand-mark"
+            src={import.meta.env.BASE_URL + "brand/bolocare-symbol-dark.svg"}
+            alt=""
+            width={40}
+            height={40}
+          />
           <span>
             Bolo<span className="brand-care">Care</span>
             <small>CONNECTED BY VOICE</small>
