@@ -254,7 +254,9 @@ const tabletCount = String.raw`\d+(?:\.\d+|/\d+)?|(?:one\s+)?(?:half|quarter)(?:
 const dailyFrequency = String.raw`once|twice|(?:one|1)\s+time|(?:two|2|three|3|four|4)\s+times`;
 const tabletDirections = String.raw`(?:(take)\s+)?(?:(${tabletCount})\s+)?tablets?[\s,]+(${dailyFrequency})\s+(?:daily|a day|per day)`;
 const directionsStart = new RegExp(String.raw`(?:\s*[,:\n]\s*|\s+)(?=${tabletDirections}\b)`, "i");
-const prescriptionRegimen = new RegExp(String.raw`^${tabletDirections}(?:[\s,]+(before|after)\s+food)?[\s,]+for\s+(\d+|[a-z]+)\s+days?$`, "i");
+const mealInstruction = String.raw`(?:before|after|with)\s+(?:food|meals?|breakfast|lunch|dinner)`;
+const mealInstructions = String.raw`${mealInstruction}(?:\s*,?\s+and\s+${mealInstruction}){0,3}`;
+const prescriptionRegimen = new RegExp(String.raw`^${tabletDirections}(?:[\s,]+(${mealInstructions}))?[\s,]+for\s+(\d+|[a-z]+)\s+days?$`, "i");
 
 type PrescriptionNotes = { advice?: string; tests?: string };
 type PrescriptionCommandResult = PrescriptionNotes & (
@@ -382,10 +384,11 @@ function prescriptionNotes(value: string): { notes: PrescriptionNotes; message?:
   return { notes };
 }
 
-function draftMedicine(
-  text: string, medicines: Medicine[], allowMedicineOnly: boolean,
-): { target: MedicineReference; item?: RxItem; notes: PrescriptionNotes; message?: never } |
-   { target?: never; item?: never; notes?: never; message: string } {
+type DraftMedicineResult =
+  | { target: MedicineReference; item?: RxItem; notes: PrescriptionNotes; message?: never }
+  | { target?: never; item?: never; notes?: never; message: string };
+
+function draftMedicine(text: string, medicines: Medicine[], allowMedicineOnly: boolean): DraftMedicineResult {
   const { label: spokenLabel, directions } = splitMedicineDirections(text, medicines);
   const label = prescriptionLabel(spokenLabel)?.replace(/\s+tablets?$/i, "");
   if (!label) return { message: "Dictate one medicine and its directions at a time." };
@@ -394,6 +397,10 @@ function draftMedicine(
   if (!target) return { message: match.message ?? "Say the tablet name." };
 
   if (!directions && allowMedicineOnly) return { target, notes: {} };
+  return draftRegimen(directions, target);
+}
+
+function draftRegimen(directions: string, target: MedicineReference): DraftMedicineResult {
   const duration = /\bfor\s+(?:\d+|[a-z]+)\s+days?\b/i.exec(directions);
   const end = duration ? duration.index + duration[0].length : directions.length;
   const item = prescribedMedicine(directions.slice(0, end), target.medicineId);
@@ -420,9 +427,10 @@ function draftMedicineMatches(label: string, line: RxItem, medicines: Medicine[]
     normalizeMedicineStrength(strength[2]) === normalizeMedicineStrength(line.unlistedMedicine?.strength ?? medicine?.strength ?? "");
 }
 
-function parseMedicineReplacement(transcript: string, medicines: Medicine[], draft: RxItem[]): PrescriptionCommandResult {
-  const command = /^(?:replace|change|switch)\s+(?:the\s+medicine\s+)?(?:from\s+)?(.+?)\s+(?:with|to)\s+(.+)$/is.exec(transcript);
-  if (!command) return invalidPrescription("Say “Replace [current medicine] with [new medicine]”.");
+function parseMedicineEdit(transcript: string, medicines: Medicine[], draft: RxItem[]): PrescriptionCommandResult {
+  const update = /^update\s+(?:the\s+directions\s+for\s+|directions\s+for\s+)?(.+?)\s+to\s+(.+)$/is.exec(transcript);
+  const command = update ?? /^(?:replace|change|switch)\s+(?:the\s+medicine\s+)?(?:from\s+)?(.+?)\s+(?:with|to)\s+(.+)$/is.exec(transcript);
+  if (!command) return invalidPrescription("Say “Replace [medicine] with [new medicine]” or “Update [medicine] to [directions]”.");
 
   const matches = (line: RxItem) => draftMedicineMatches(command[1], line, medicines);
   const row = draft.findIndex(matches);
@@ -430,7 +438,10 @@ function parseMedicineReplacement(transcript: string, medicines: Medicine[], dra
   if (draft.some((line, index) => index > row && matches(line))) {
     return invalidPrescription("More than one row matches. Say its strength or edit the intended row below.");
   }
-  const next = draftMedicine(command[2], medicines, true);
+  const { medicineId, unlistedMedicine } = draft[row];
+  const next = update
+    ? draftRegimen(command[2], { medicineId, unlistedMedicine })
+    : draftMedicine(command[2], medicines, true);
   if (!next.target) return invalidPrescription(next.message);
 
   return {
@@ -444,7 +455,7 @@ function parseMedicineReplacement(transcript: string, medicines: Medicine[], dra
 
 export function parsePrescriptionCommand(value: string, medicines: Medicine[], draft: RxItem[]): PrescriptionCommandResult {
   const transcript = cleanCommand(value).replace(/\b(precautions?)\s+and\s+advice(?=\s*:)/gi, "$1 & advice");
-  if (/^(?:replace|change|switch)\b/i.test(transcript)) return parseMedicineReplacement(transcript, medicines, draft);
+  if (/^(?:replace|change|switch|update)\b/i.test(transcript)) return parseMedicineEdit(transcript, medicines, draft);
   if (advicePrefix.test(transcript) || testsPrefix.test(transcript) || spokenTest.test(transcript)) {
     const parsed = prescriptionNotes(transcript);
     return parsed.notes ? { kind: "notes", ...parsed.notes } : invalidPrescription(parsed.message);
@@ -464,8 +475,6 @@ function dailyDoses(frequency: string) {
   return readNumber(frequency.split(/\s+/)[0]);
 }
 
-const foodInstructions: Record<string, string> = { after: "After food", before: "Before food" };
-
 function prescribedMedicine(regimenText: string, medicineId: string): RxItem | null {
   const match = prescriptionRegimen.exec(regimenText.trim().toLowerCase());
   if (!match) return null;
@@ -482,7 +491,7 @@ function formatPrescriptionLine(medicineId: string, dose: number, days: number, 
     medicineId,
     dosage: dose ? dose + (dose === 1 ? " tablet" : " tablets") : "",
     frequency: frequencies[times - 1],
-    food: foodInstructions[food] ?? "",
+    food: food.charAt(0).toUpperCase() + food.slice(1).replace(/\s+/g, " "),
     duration: days + (days === 1 ? " day" : " days"),
     quantity: dose * times * days,
   };
