@@ -467,6 +467,22 @@ function appendPrescriptionLine(lines: RxItem[], item: RxItem) {
   return [...lines, item];
 }
 
+type DraftUpdate = Exclude<ReturnType<typeof parsePrescriptionCommand>, { kind: "invalid" }>;
+
+function applyPrescriptionUpdate(lines: RxItem[], update: DraftUpdate): RxItem[] {
+  if (update.kind === "add") return appendPrescriptionLine(lines, update.item);
+  if (update.kind === "notes") return lines;
+  const replacement = update.item ?? { ...blankItem, ...update.target };
+  return lines.map((line, index) => index === update.row ? replacement : line);
+}
+
+function draftUpdateMessage(update: DraftUpdate) {
+  if (update.kind === "notes") return "Draft updated. Review the fields below before saving.";
+  if (!update.item) return "Medicine replaced. Add its directions before saving.";
+  if (!update.item.dosage) return "Draft updated. Enter the tablet dose before saving.";
+  return "Draft updated. Review the fields below before saving.";
+}
+
 function resolveBookingFormDoctor(
   doctors: ApiDoctor[],
   defaultDoctor: ApiDoctor | undefined,
@@ -641,9 +657,21 @@ function MedicineStockBadge({
   dispensed, enough, medicine,
 }: { dispensed: boolean; enough: boolean; medicine?: Medicine }) {
   if (dispensed) return <Badge>Dispensed</Badge>;
-  if (!medicine || medicine.stockTracked === 0) return <Badge tone="neutral">No stock record</Badge>;
+  if (!hasStockRecord(medicine)) return <Badge tone="neutral">No stock record</Badge>;
   if (enough) return <Badge>Available</Badge>;
-  return <Badge tone="red">{medicine.qty === 0 ? "Out of stock" : "Insufficient stock"}</Badge>;
+  return <Badge tone="red">{unavailableStockLabel(medicine.qty)}</Badge>;
+}
+
+function hasStockRecord(medicine?: Medicine): medicine is Medicine {
+  return !!medicine && medicine.stockTracked !== 0;
+}
+
+function unavailableStockLabel(quantity: number) {
+  return quantity === 0 ? "Out of stock" : "Insufficient stock";
+}
+
+function hasRequiredStock(medicine: Medicine | undefined, quantity: number) {
+  return hasStockRecord(medicine) && medicine.qty >= quantity;
 }
 
 function substituteName(medicine?: Medicine) {
@@ -696,6 +724,11 @@ function SubstitutionOptions({
   );
 }
 
+function showSubstitutionOptions(original: Medicine, props: PrescriptionMedicineRowProps, enough: boolean) {
+  return hasStockRecord(original) &&
+    canOfferAlternatives(props.isPharmacy, enough, props.prescriptionStatus, props.decision?.status);
+}
+
 function dispensingStock(
   medicines: Medicine[],
   line: DispenseLine,
@@ -703,7 +736,7 @@ function dispensingStock(
   item: Prescription["items"][number],
 ) {
   const actual = medicines.find((medicine) => medicine.id === line.medicineId);
-  const enough = actual?.stockTracked !== 0 && (actual?.qty ?? 0) >= (requiredStock.get(line.medicineId) ?? item.quantity);
+  const enough = hasRequiredStock(actual, requiredStock.get(line.medicineId) ?? item.quantity);
   return { actual, enough };
 }
 
@@ -732,7 +765,7 @@ function canDispensePlan(
   if (substitutions.some((request) => request.status === "pending")) return false;
   return [...requiredStock].every(([id, quantity]) => {
     const medicine = medicines.find((entry) => entry.id === id);
-    return medicine?.stockTracked !== 0 && (medicine?.qty ?? 0) >= quantity;
+    return hasRequiredStock(medicine, quantity);
   });
 }
 
@@ -740,9 +773,8 @@ function PrescriptionQuantity({ quantity, form }: { quantity: number; form: stri
   return <small>Qty {quantity} {form.toLowerCase()}{quantity === 1 ? "" : "s"}</small>;
 }
 
-function PrescriptionMedicineRow({
-  item, medicines, line, requiredStock, decision, prescriptionStatus, isPharmacy, actionBusy, onRequest,
-}: PrescriptionMedicineRowProps) {
+function PrescriptionMedicineRow(props: PrescriptionMedicineRowProps) {
+  const { item, medicines, line, requiredStock, decision, prescriptionStatus, actionBusy, onRequest } = props;
   const original = medicines.find((medicine) => medicine.id === item.medicineId);
   if (!original) return null;
   const { actual, enough } = dispensingStock(medicines, line, requiredStock, item);
@@ -756,7 +788,7 @@ function PrescriptionMedicineRow({
       <p>{[item.dosage, item.frequency, item.food, item.duration].filter(Boolean).join(" · ")}</p>
       <PrescriptionQuantity quantity={item.quantity} form={original.form} />
       <MedicineSubstitutionStatus status={status} actual={actual} />
-      {original.stockTracked !== 0 && canOfferAlternatives(isPharmacy, enough, prescriptionStatus, status) && (
+      {showSubstitutionOptions(original, props, enough) && (
         <SubstitutionOptions
           item={item}
           original={original}
@@ -1190,6 +1222,34 @@ function useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy
   return { pageHeading, patientList, visitEditor };
 }
 
+function availableSessionLabel(
+  selected: ReturnType<typeof sessionForBooking>,
+  suggested: ReturnType<typeof preferredSession>,
+) {
+  if (selected?.available) return selected.label;
+  return suggested ? suggested.label : "";
+}
+
+function bookingDoctorOptions(
+  dated: { date: string; doctors: ApiDoctor[] } | null,
+  date: string,
+  fallback: ApiDoctor[],
+  doctorId: string,
+) {
+  if (!dated || dated.date !== date) {
+    return { bookingAvailabilityLoaded: false, bookingDoctors: fallback, selectedBookingDoctor: undefined };
+  }
+  return {
+    bookingAvailabilityLoaded: true,
+    bookingDoctors: dated.doctors,
+    selectedBookingDoctor: dated.doctors.find((doctor) => doctor.id === doctorId),
+  };
+}
+
+function shouldSuggestNextDay(suggestedDate: string | null, date: string, doctor?: ApiDoctor) {
+  return suggestedDate === date && !!doctor && !preferredSession(doctor);
+}
+
 function useBookingAvailability({
   modal, bookingDate, bookingDoctorId, receptionAppointments, suggestedBookingDate,
   setDatedDoctors, setBookingDate, setBooking, setFormError,
@@ -1214,7 +1274,7 @@ function useBookingAvailability({
       setDatedDoctors({ date, doctors });
       setBooking((current) => {
         const selected = sessionForBooking(doctor, current.session);
-        return { ...current, session: selected?.available ? selected.label : (suggested?.label ?? "") };
+        return { ...current, session: availableSessionLabel(selected, suggested) };
       });
     }
 
@@ -1222,18 +1282,19 @@ function useBookingAvailability({
       const doctors = await listDoctors(bookingDate);
       if (!active) return;
       const chosenDoctor = doctors.find(({ id }) => id === bookingDoctorId);
-      if (suggestedBookingDate.current === bookingDate && chosenDoctor && !preferredSession(chosenDoctor)) {
-        const nextDate = dayAfter(bookingDate);
-        const nextDoctors = await listDoctors(nextDate);
-        const nextDoctor = nextDoctors.find(({ id }) => id === bookingDoctorId);
-        if (active && suggestedBookingDate.current === bookingDate && preferredSession(nextDoctor)) {
-          suggestedBookingDate.current = null;
-          setBookingDate(nextDate);
-          applyAvailability(nextDate, nextDoctors);
-          return;
-        }
-      }
+      if (shouldSuggestNextDay(suggestedBookingDate.current, bookingDate, chosenDoctor) && await suggestNextDay()) return;
       applyAvailability(bookingDate, doctors);
+    }
+
+    async function suggestNextDay() {
+      const nextDate = dayAfter(bookingDate);
+      const nextDoctors = await listDoctors(nextDate);
+      const nextDoctor = nextDoctors.find(({ id }) => id === bookingDoctorId);
+      if (!active || suggestedBookingDate.current !== bookingDate || !preferredSession(nextDoctor)) return false;
+      suggestedBookingDate.current = null;
+      setBookingDate(nextDate);
+      applyAvailability(nextDate, nextDoctors);
+      return true;
     }
 
     void checkAvailability().catch((error: unknown) => {
@@ -1342,11 +1403,8 @@ export default function App() {
   const doctorSubstitutions = store.substitutions.filter(
     (request) => request.doctorId === doctorId,
   );
-  const bookingAvailabilityLoaded = datedDoctors?.date === bookingDate;
-  const bookingDoctors = bookingAvailabilityLoaded ? datedDoctors.doctors : receptionDoctors;
-  const selectedBookingDoctor = bookingAvailabilityLoaded
-    ? bookingDoctors.find((doctor) => doctor.id === bookingDoctorId)
-    : undefined;
+  const { bookingAvailabilityLoaded, bookingDoctors, selectedBookingDoctor } =
+    bookingDoctorOptions(datedDoctors, bookingDate, receptionDoctors, bookingDoctorId);
   const chosenSession = sessionForBooking(selectedBookingDoctor, booking.session);
   const defaultBookingDoctor = receptionDefaultDoctor(receptionDoctors);
 
@@ -1831,28 +1889,15 @@ export default function App() {
       return;
     }
     const result = parsePrescriptionCommand(value, store.medicines, rx);
-    switch (result.kind) {
-      case "invalid":
-        clarifyDoctorCommand(respond, result.message);
-        return;
-      case "add":
-        setRx((current) => appendPrescriptionLine(current, result.item));
-        break;
-      case "replace": {
-        const replacement = result.item ?? { ...blankItem, ...result.target };
-        setRx((current) => current.map((line, index) => index === result.row ? replacement : line));
-        break;
-      }
+    if (result.kind === "invalid") {
+      clarifyDoctorCommand(respond, result.message);
+      return;
     }
-
-    const item = result.kind === "add" || result.kind === "replace" ? result.item : undefined;
-    let message = "Draft updated. Review the fields below before saving.";
-    if (result.kind === "replace" && !item) message = "Medicine replaced. Add its directions before saving.";
-    if (item && !item.dosage) message = "Draft updated. Enter the tablet dose before saving.";
+    setRx((current) => applyPrescriptionUpdate(current, result));
     setText("");
     setDraftDirty(true);
     appendPrescriptionNotes(result.advice, result.tests);
-    respond("Confirmation required", message);
+    respond("Confirmation required", draftUpdateMessage(result));
     returnToDictation();
   }
 
@@ -1876,6 +1921,17 @@ export default function App() {
       returnToDictation(true);
       return;
     }
+    if (command.kind === "dispense") {
+      prepareDispensingCommand(command.patient, respond);
+      return;
+    }
+    handleStockCommand(command, respond);
+  }
+
+  function handleStockCommand(
+    command: Exclude<ReturnType<typeof parsePharmacyCommand>, null | { kind: "missing" | "dispense" }>,
+    respond: VoiceReply,
+  ) {
     if (command.kind === "unrecorded") {
       showUnrecordedStock(command.name, respond);
       return;
@@ -1889,30 +1945,29 @@ export default function App() {
       return;
     }
     if (command.kind === "search") {
-      const { name, qty, stockTracked, reorderLevel } = command.medicine;
-      if (stockTracked === 0) {
-        showUnrecordedStock(name, respond);
-        return;
-      }
-      setText("");
-      setSearch(name);
-      const detail = qty <= reorderLevel ? " (low stock)" : "";
-      const available = qty + (qty === 1 ? " unit available" : " units available");
-      respond("Ready", name + (qty === 0 ? ": out of stock (0 units)." : `: ${available}${detail}.`));
-      returnToDictation();
+      reportMedicineStock(command.medicine, respond);
       return;
     }
-    if (command.kind === "stock") {
-      if (command.medicine.stockTracked === 0) {
-        showUnrecordedStock(command.medicine.name, respond);
-        return;
-      }
-      setText("");
-      openStock(command.medicine.id, command.quantity);
-      respond("Confirmation required", "Check the medicine and quantity.");
+    createStockReview(command.medicine, command.quantity, respond);
+  }
+
+  function reportMedicineStock(medicine: Medicine, respond: VoiceReply) {
+    const { name, stockTracked } = medicine;
+    if (stockTracked === 0) return showUnrecordedStock(name, respond);
+    setText("");
+    setSearch(name);
+    respond("Ready", medicineStockMessage(medicine));
+    returnToDictation();
+  }
+
+  function createStockReview(medicine: Medicine, quantity: number, respond: VoiceReply) {
+    if (medicine.stockTracked === 0) {
+      showUnrecordedStock(medicine.name, respond);
       return;
     }
-    prepareDispensingCommand(command.patient, respond);
+    setText("");
+    openStock(medicine.id, quantity);
+    respond("Confirmation required", "Check the medicine and quantity.");
   }
 
   function prepareDispensingCommand(patientName: string | undefined, respond: VoiceReply) {
@@ -2579,8 +2634,12 @@ function isComposingInput(input: InputEvent) {
 
 function isWholeTranscript(input: InputEvent, value: string, previous: string) {
   if (isComposingInput(input) || value.trim().length <= 1) return false;
-  if (input.inputType === "insertFromPaste" || input.inputType === "insertReplacementText") return true;
-  return !previous || input.data === value;
+  return isTranscriptInsertion(input, value, previous);
+}
+
+function isTranscriptInsertion(input: InputEvent, value: string, previous: string) {
+  return input.inputType === "insertFromPaste" || input.inputType === "insertReplacementText" ||
+    !previous || input.data === value;
 }
 
 function isSubmitKey(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -2787,11 +2846,7 @@ function PatientBookingDialog(props: {
           </div>
         )}
       </div>
-      {props.formError && (
-        <div className="inline-message error" role="alert">
-          {props.formError}
-        </div>
-      )}
+      <InlineActionError message={props.formError} />
       <BookingDialogActions
         bookingAppointmentId={props.bookingAppointmentId}
         hasAvailableTime={sessionForBooking(props.selectedBookingDoctor, props.booking.session)?.available === true}
@@ -3229,13 +3284,17 @@ function VoiceCommandCard({
 
 function VoiceCommandReply({ reply, voice }: { reply: string; voice: VoiceState }) {
   if (!reply) return null;
-  const isError = voice === "Error" || voice === "Needs clarification";
+  const isError = isVoiceError(voice);
   return (
     <div className={isError ? "assistant-reply error" : "assistant-reply "} role="status">
       <Icon name={isError ? "help" : "spark"} size={17} />
       <div>{reply}</div>
     </div>
   );
+}
+
+function isVoiceError(voice: VoiceState) {
+  return voice === "Error" || voice === "Needs clarification";
 }
 
 type ConsultationApproval = {
@@ -3688,6 +3747,13 @@ function MedicineInventoryStatus({ medicine }: { medicine: Medicine }) {
   if (!medicine.qty) return <Badge tone="red">Out of stock</Badge>;
   if (medicine.qty <= medicine.reorderLevel) return <Badge tone="amber">Low stock</Badge>;
   return <Badge>In stock</Badge>;
+}
+
+function medicineStockMessage({ name, qty, reorderLevel }: Medicine) {
+  if (qty === 0) return `${name}: out of stock (0 units).`;
+  const unit = qty === 1 ? "unit" : "units";
+  const detail = qty <= reorderLevel ? " (low stock)" : "";
+  return `${name}: ${qty} ${unit} available${detail}.`;
 }
 
 function medicineCountLabel(count: number) {
@@ -4345,7 +4411,7 @@ function PrescriptionConfirmation({
         <h2 id="confirm-title">{copy.title}</h2>
         <p className="modal-intro">{copy.intro}</p>
         <PrescriptionConfirmationDetails confirmation={confirmation} medicines={store.medicines} />
-        <PrescriptionConfirmationError message={formError} />
+        <InlineActionError message={formError} />
         <div className="modal-actions">
           <Button secondary disabled={actionBusy} onClick={() => setConfirmation(null)}>
             Back to review
@@ -4359,7 +4425,7 @@ function PrescriptionConfirmation({
   );
 }
 
-function PrescriptionConfirmationError({ message }: { message: string }) {
+function InlineActionError({ message }: { message: string }) {
   if (!message) return null;
   return <div className="inline-message error" role="alert">{message}</div>;
 }
@@ -4671,7 +4737,11 @@ function BookingAvailabilityMessage({
 }: { date: string; doctor?: ApiDoctor; doctors: ApiDoctor[]; loaded: boolean; error: string; onNextDay: () => void }) {
   if (!date || error) return null;
   if (!loaded) return <div className="inline-message" role="status">Checking appointment times…</div>;
-  if (!doctors.length) return <div className="inline-message">No doctors available on this date.</div>;
+  return <NoBookingTimes doctor={doctor} doctorCount={doctors.length} onNextDay={onNextDay} />;
+}
+
+function NoBookingTimes({ doctor, doctorCount, onNextDay }: { doctor?: ApiDoctor; doctorCount: number; onNextDay: () => void }) {
+  if (doctorCount === 0) return <div className="inline-message">No doctors available on this date.</div>;
   if (!doctor || preferredSession(doctor)) return null;
   return (
     <div className="inline-message">

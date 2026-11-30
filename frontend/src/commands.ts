@@ -1,4 +1,4 @@
-import { frequencies, type Medicine, type RxItem } from "./data";
+import { frequencies, type Medicine, type RxItem } from "./data.ts";
 
 const numbers: Record<string, number> = {
   one: 1,

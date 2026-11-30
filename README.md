@@ -40,3 +40,9 @@ See the [backend](backend/.env.example) and [frontend](frontend/.env.example) ex
 ## Stop or reset
 
 Run `docker compose down` to stop the app and retain the database. To restore the sample records, select **Reset demo** and enter `RESET DEMO`.
+
+## Run regression tests
+
+Use Node.js 22.18 or newer and install the backend and frontend dependencies with `npm ci` in each directory. From the repository root, run `npm --prefix backend test` and `npm --prefix frontend test`. The backend suite uses an isolated SQLite database.
+
+To check Fallow with measured coverage, run both suites with `NODE_V8_COVERAGE` set to a fresh directory under `backend/coverage`, then pass that directory to `fallow health --coverage <directory>`.
