@@ -254,6 +254,9 @@ export function prescriptionQuantity(item: Pick<RxItem, "dosage" | "frequency" |
   return dose && days <= 90 ? Number(dose[1]) * times * days : 0;
 }
 
+const advicePrefix = /^(?:advise(?:\s+the patient to)?|advice|precautions?(?:\s*(?:&|and)\s*advice)?)\b\s*:?\s*/i;
+const testsPrefix = /^(?:(?:recommended|recommend|order)\s+tests?\s*:|recommended\s+tests?\b|recommend(?:ed)?\b|order\b)\s*:?\s*/i;
+
 export function parsePrescriptionCommand(
   value: string,
   medicines: Medicine[],
@@ -263,9 +266,28 @@ export function parsePrescriptionCommand(
   advice?: string;
   tests?: string;
 } {
-  const [regimenText, ...notes] = cleanCommand(value).split(
-    /(?:[.;,]\s*|\s+and\s+)(?=(?:advise|recommend)\s)/i,
+  const transcript = cleanCommand(value).replace(/\b(precautions?)\s+and\s+advice(?=\s*:)/gi, "$1 & advice");
+  const clauses = transcript.split(
+    /(?:[.;,!?]|\r?\n|(?<=\bdays?)\s+|\s+and\b)\s*(?:and\s+)?(?=(?:advise|advice|precautions?|recommend(?:ed)?|order)\b)/i,
   );
+  const first = clauses[0].trim();
+  const notesOnly = advicePrefix.test(first) || testsPrefix.test(first);
+  const notes = notesOnly ? clauses : clauses.slice(1);
+  const advice: string[] = [];
+  const tests: string[] = [];
+  for (const clause of notes) {
+    const note = clause.trim();
+    const isAdvice = advicePrefix.test(note);
+    const content = note.replace(isAdvice ? advicePrefix : testsPrefix, "").trim();
+    if (!content) {
+      return { message: isAdvice ? "Say the advice to add." : "Say which tests to recommend." };
+    }
+    (isAdvice ? advice : tests).push(content);
+  }
+  const fields = { advice: advice.join("\n"), tests: tests.join("\n") };
+  if (notesOnly) return fields;
+
+  const regimenText = first;
   const names = namedMedicines(regimenText, medicines);
   if (names.length !== 1) {
     return {
@@ -278,17 +300,7 @@ export function parsePrescriptionCommand(
       message: "Enter a whole-tablet dose, daily frequency, and duration in days.",
     };
   }
-  return {
-    item,
-    advice: notes
-      .filter((note) => /^advise\s/i.test(note))
-      .map((note) => note.replace(/^advise\s+(?:the patient to\s+)?/i, ""))
-      .join("; "),
-    tests: notes
-      .filter((note) => /^recommend\s/i.test(note))
-      .map((note) => note.replace(/^recommend\s+/i, ""))
-      .join("; "),
-  };
+  return { item, ...fields };
 }
 
 function prescriptionRegimen(regimenText: string, medicine: Medicine) {

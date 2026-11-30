@@ -863,8 +863,8 @@ function workspaceVisit(
   };
 }
 
-function workspacePageVisibility(role: Role, tab: string, voicePanelOpen: boolean) {
-  const showVoice = role === "Pharmacy" || voicePanelOpen;
+function workspacePageVisibility(role: Role, tab: string, editableConsultation: boolean) {
+  const showVoice = role === "Pharmacy" || editableConsultation;
   if (role === "Reception" && tab === workspaceHome.Reception) {
     return { pageTitle: "Reception", isAppointments: true, showVoice: true };
   }
@@ -954,7 +954,6 @@ function useCommandState() {
   const [reply, setReply] = useState("");
   const [voiceBooking, setVoiceBooking] = useState<VoiceBooking | null>(null);
   const voiceBookingBusy = useRef(false);
-  const [voicePanelOpen, setVoicePanelOpen] = useState(true);
   const commandField = useRef<HTMLTextAreaElement>(null);
   const commandVersion = useRef(0);
   const incompleteVisit = useRef<Extract<
@@ -965,7 +964,7 @@ function useCommandState() {
     value: string;
     version: number;
   } | null>(null);
-  return { text, setText, voice, setVoice, reply, setReply, voiceBooking, setVoiceBooking, voiceBookingBusy, voicePanelOpen, setVoicePanelOpen, commandField, commandVersion, incompleteVisit, pendingTranscript, setPendingTranscript };
+  return { text, setText, voice, setVoice, reply, setReply, voiceBooking, setVoiceBooking, voiceBookingBusy, commandField, commandVersion, incompleteVisit, pendingTranscript, setPendingTranscript };
 }
 
 function usePrescriptionDraft() {
@@ -1128,7 +1127,7 @@ function wrapDialogTab(event: KeyboardEvent, dialog: HTMLElement | null, element
   target?.focus();
 }
 
-function useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy, commandField, voicePanelOpen, setModal, setConfirmation }: {
+function useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy, commandField, setModal, setConfirmation }: {
   role: Role;
   tab: string;
   modal: Modal;
@@ -1136,7 +1135,6 @@ function useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy
   bookingSaving: boolean;
   busy: React.RefObject<boolean>;
   commandField: React.RefObject<HTMLTextAreaElement | null>;
-  voicePanelOpen: boolean;
   setModal: (value: Modal) => void;
   setConfirmation: (value: Confirmation | null) => void;
 }) {
@@ -1178,8 +1176,10 @@ function useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy
   }, [role, tab]);
 
   useEffect(() => {
-    if (voicePanelOpen) commandField.current?.focus({ preventScroll: true });
-  }, [voicePanelOpen]);
+    if (role === "Reception" && tab === workspaceHome.Reception) {
+      commandField.current?.focus({ preventScroll: true });
+    }
+  }, [role, tab, commandField]);
 
   return { pageHeading, patientList, visitEditor };
 }
@@ -1240,19 +1240,18 @@ function useStockRequestForm() {
 export default function App() {
   const { approvalFilter, setApprovalFilter, role, setRole, tab, setTab, modal, setModal, search, setSearch, directorySearch, setDirectorySearch, filter, setFilter, selectedId, setSelectedId, consultingDoctorId, setConsultingDoctorId, queueDate, setQueueDate, historyPatient, setHistoryPatient } = useWorkspaceNavigation();
   const { booking, setBooking, editingPatient, setEditingPatient, bookingDate, setBookingDate, datedDoctors, setDatedDoctors, bookingAppointmentId, setBookingAppointmentId, lastBooked, setLastBooked, bookingStep, setBookingStep, bookingPatientId, setBookingPatientId, bookingDoctorId, setBookingDoctorId, bookingSaving, setBookingSaving } = useBookingForm();
-  const { text, setText, voice, setVoice, reply, setReply, voiceBooking, setVoiceBooking, voiceBookingBusy, voicePanelOpen, setVoicePanelOpen, commandField, commandVersion, incompleteVisit, pendingTranscript, setPendingTranscript } = useCommandState();
+  const { text, setText, voice, setVoice, reply, setReply, voiceBooking, setVoiceBooking, voiceBookingBusy, commandField, commandVersion, incompleteVisit, pendingTranscript, setPendingTranscript } = useCommandState();
   const { rx, setRx, draftDirty, setDraftDirty, draftRevision, setDraftRevision, advice, setAdvice, tests, setTests } = usePrescriptionDraft();
   const { resetText, setResetText, toast, setToast, formError, setFormError, confirmation, setConfirmation, actionBusy, setActionBusy, busy } = useActionFeedback();
   const { store, setStore, receptionPatients, setReceptionPatients, patientCount, setPatientCount, receptionAppointments, setReceptionAppointments, receptionDoctors, setReceptionDoctors, receptionReady, setReceptionReady, receptionLoading, setReceptionLoading, receptionError, setReceptionError, workspace, reloadReceptionData } = useReceptionData(role, tab);
   const { patientSearchResults, patientSearchLoading } = usePatientDirectorySearch({ role, tab, search: directorySearch, receptionReady, patientCount, setReceptionError });
-  const { pageHeading, patientList, visitEditor } = useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy, commandField, voicePanelOpen, setModal, setConfirmation });
+  const { pageHeading, patientList, visitEditor } = useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy, commandField, setModal, setConfirmation });
   useBookingAvailability({ modal, bookingDate, receptionAppointments, setDatedDoctors, setFormError });
   const { stockMedicineId, setStockMedicineId, stockQty, setStockQty } = useStockRequestForm();
   function switchRole(next: Role) {
     incompleteVisit.current = null;
     commandVersion.current++;
     setVoiceBooking(null);
-    setVoicePanelOpen(next === "Reception");
     workspace.current = { ...workspace.current, role: next };
     setStore((current) => ({ ...emptyWorkflow, resetEnabled: current.resetEnabled }));
     setRole(next);
@@ -1279,7 +1278,6 @@ export default function App() {
     setSearch("");
     commandVersion.current++;
     setVoiceBooking(null);
-    setVoicePanelOpen(next === workspaceHome.Reception);
     setText("");
     setReply("");
     setVoice("Ready");
@@ -1530,7 +1528,6 @@ export default function App() {
     commandVersion.current++;
     setSelectedId(null);
     setDraftDirty(false);
-    setVoicePanelOpen(false);
     setConfirmation(null);
     setVoice("Ready");
     setText("");
@@ -1541,6 +1538,7 @@ export default function App() {
   function openConsultation(patient: ReceptionRow) {
     if (patient.id === selectedId) {
       focusVisitSection(visitEditor.current);
+      if (!editingLocked) commandField.current?.focus({ preventScroll: true });
       return;
     }
     if (!canLeaveConsultation()) return;
@@ -1769,7 +1767,7 @@ export default function App() {
       return;
     }
     const result = parsePrescriptionCommand(value, store.medicines);
-    if (!result.item) {
+    if (!result.item && !result.advice && !result.tests) {
       respond(
         "Needs clarification",
         result.message || "Check the transcript and fill in the missing fields.",
@@ -1779,7 +1777,7 @@ export default function App() {
 
     const { item, advice, tests } = result;
     setText("");
-    setRx((current) => appendPrescriptionLine(current, item));
+    if (item) setRx((current) => appendPrescriptionLine(current, item));
     setDraftDirty(true);
     appendPrescriptionNotes(advice, tests);
     respond("Confirmation required", "Review the prescription, then save the draft.");
@@ -2083,7 +2081,7 @@ export default function App() {
   }
 
   const clinicDate = getClinicDate();
-  const { pageTitle, isAppointments, showVoice } = workspacePageVisibility(role, tab, voicePanelOpen);
+  const { pageTitle, isAppointments, showVoice } = workspacePageVisibility(role, tab, canEditConsultation());
   const receptionRows = receptionRowsForTab(tab, receptionAppointments, historyPatient);
   const filteredPatients = filterPatientRows(isReception ? receptionRows : doctorQueue, search, false, filter, isReception);
   const filteredMeds = store.medicines.filter((medicine) =>
@@ -2120,11 +2118,6 @@ export default function App() {
       updateCommand={updateCommand}
       voice={voice}
       voiceBooking={voiceBooking}
-    />
-  );
-  const commandToggle = (
-    <CommandBoxToggle
-      {...{ voice, bookingSaving, voicePanelOpen, setVoicePanelOpen }}
     />
   );
 
@@ -2205,7 +2198,7 @@ export default function App() {
             setRx={setRx}
             store={store}
             approval={{ draftDirty, draftRevision, removeDraft, saveDraft, setConfirmation, setFormError }}
-            visitControls={{ editor: visitEditor, commandCard, commandToggle, closeConsultation }}
+            visitControls={{ editor: visitEditor, commandCard, commandField, closeConsultation }}
             notes={{ advice, tests, setAdvice, setTests }}
           />
 
@@ -2438,6 +2431,9 @@ function BookedAppointmentCard({
         {voiceBooking.appointment.patient.phone}
       </p>
       <div className="voice-booking-actions">
+        <Button secondary icon="download" onClick={() => downloadAppointmentSlip(voiceBooking.appointment)}>
+          Download slip
+        </Button>
         <Button
           secondary
           onClick={() =>
@@ -2699,6 +2695,24 @@ function PatientBookingDialog(props: {
   );
 }
 
+function downloadAppointmentSlip(appointment: ApiAppointment) {
+  const { patient, doctor, scheduledAt, session } = appointment;
+  const contents = [
+    "BOLOCARE — APPOINTMENT SLIP",
+    "Patient name: " + patient.name,
+    "Age: " + patient.age,
+    "Sex: " + patient.sex,
+    "Doctor name: " + doctor.name,
+    "Appointment: " + scheduledAt.slice(0, 10) + " · " + session,
+  ].join("\n");
+  const url = URL.createObjectURL(new Blob([contents], { type: "text/plain;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "BoloCare-appointment.txt";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function AppointmentSlip({
   booking,
   bookingAppointmentId,
@@ -2755,20 +2769,8 @@ function AppointmentSlip({
         <Button
           secondary
           icon="download"
-          onClick={() => {
-            const blob = new Blob(
-              [
-                `BOLOCARE — APPOINTMENT SLIP\nPatient name: ${booking.name}\nAge: ${booking.age}\nSex: ${booking.sex}\nDoctor name: ${booking.doctor}\nAppointment: ${lastBooked?.scheduledAt.slice(0, 10)} · ${booking.session}`,
-              ],
-              { type: "text/plain" },
-            );
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = "BoloCare-appointment.txt";
-            a.click();
-            URL.revokeObjectURL(url);
-          }}
+          disabled={!lastBooked}
+          onClick={() => { if (lastBooked) downloadAppointmentSlip(lastBooked); }}
         >
           Download slip
         </Button>
@@ -3003,29 +3005,6 @@ function WorkspaceTopbar({
   );
 }
 
-function CommandBoxToggle({
-  voice, bookingSaving, voicePanelOpen, setVoicePanelOpen,
-}: {
-  voice: VoiceState;
-  bookingSaving: boolean;
-  voicePanelOpen: boolean;
-  setVoicePanelOpen: React.Dispatch<React.SetStateAction<boolean>>;
-}) {
-  return (
-    <button
-      type="button"
-      className="btn secondary"
-      aria-expanded={voicePanelOpen}
-      aria-controls="workspace-command"
-      disabled={voice === "Processing" || bookingSaving}
-      onClick={() => setVoicePanelOpen((open) => !open)}
-    >
-      <Icon name="mic" size={16} />
-      {voicePanelOpen ? "Hide dictation" : "Dictate"}
-    </button>
-  );
-}
-
 function WorkspaceStats({
   visible,
   statCards,
@@ -3186,17 +3165,18 @@ function ConsultationEditor({
   visitControls: {
     editor: React.RefObject<HTMLElement | null>;
     commandCard: React.ReactNode;
-    commandToggle: React.ReactNode;
+    commandField: React.RefObject<HTMLTextAreaElement | null>;
     closeConsultation: () => void;
   };
 }) {
   const { advice, tests, setAdvice, setTests } = notes;
-  const { editor, commandCard, commandToggle, closeConsultation } = visitControls;
+  const { editor, commandCard, commandField, closeConsultation } = visitControls;
   const visitId = selected?.id;
   useEffect(() => {
     if (!visitId) return;
     focusVisitSection(editor.current);
-  }, [editor, visitId]);
+    if (!editingLocked) commandField.current?.focus({ preventScroll: true });
+  }, [editor, visitId, editingLocked, commandField]);
   if (!selected) return null;
   const fieldsDisabled = consultationControlsDisabled(editingLocked, actionBusy);
   const reachedMedicineLimit = rx.length >= 20;
@@ -3220,7 +3200,6 @@ function ConsultationEditor({
       >
         <div className="button-row">
           <Badge>{consultationStatus(activeRx)}</Badge>
-          {!editingLocked && commandToggle}
           <Button secondary onClick={closeConsultation} disabled={actionBusy}>Close visit</Button>
         </div>
       </SectionTitle>
