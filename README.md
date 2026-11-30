@@ -10,11 +10,11 @@ Start Docker Desktop or Docker Engine with Compose. From the repository root, ru
 docker compose up
 ```
 
-Open [BoloCare](http://localhost:8080/). Check [API health](http://localhost:8080/api/health) if needed. The demo starts with a seeded SQLite database and requires zero API keys and zero `.env` files.
+Open [BoloCare](http://localhost:8080/). Check [API health](http://localhost:8080/api/health) if needed. Both appointment sessions are available today at any hour in the demo. The app starts with a seeded SQLite database and requires zero API keys and zero `.env` files.
 
 ## Try one visit
 
-1. In **Reception**, say or type `Book Rahul Verma with Dr. Sharma tomorrow afternoon`. Check the booking receipt and use **Download slip** to save it.
+1. In **Reception**, say or type `Book Rahul Verma with Dr. Sharma today afternoon`. Check the booking receipt and use **Download slip** to save it.
 2. Select **Open Dr. Sharma’s queue**, then **Open visit** for Rahul. The dictation field is ready. Say or type `Prescribe Cetzine, one tablet once daily after food for three days. Advise rest. Recommend a blood test.` Review the draft and its notes, then save and approve it.
 3. In **Pharmacy**, open Rahul’s approved prescription and confirm dispensing. On a fresh demo the Cetzine count goes from **80 to 77**.
 
@@ -31,6 +31,7 @@ Compose sets its backend values and serves the API under `/api` on the same orig
 | `HOST` | Backend listen address. Compose uses `0.0.0.0` inside the container. Local development defaults to `127.0.0.1`. |
 | `DATABASE_PATH` | SQLite path, default `./data/bolocare.sqlite`. Compose stores it in a named volume. |
 | `ENABLE_DEMO_RESET` | Compose sets `true` to let users restore the fictional fixtures. |
+| `ALLOW_AFTER_HOURS_BOOKING` | Defaults to `true` so both sessions are bookable today. Set to `false` when running the backend directly to use clinic closing times. |
 | `FRONTEND_ORIGINS` | Allowed origins for direct browser access to the backend during local development. |
 | `VITE_API_BASE_URL` | Frontend build-time API URL. Compose uses `/api`. Local development defaults to `http://localhost:3001/api`. |
 

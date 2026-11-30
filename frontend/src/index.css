@@ -2310,3 +2310,10 @@ label textarea {
     font-size: 12px;
   }
 }
+
+
+.prescription-medicine-fields {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}

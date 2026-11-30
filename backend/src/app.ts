@@ -9,6 +9,7 @@ export function createApp(
   db: SqliteDatabase,
   allowedOrigins: string[],
   resetEnabled = false,
+  allowAfterHoursBooking = false,
 ): Express {
   const app = express();
 
@@ -34,7 +35,7 @@ export function createApp(
     });
   });
 
-  app.use("/api", createRoutes(db));
+  app.use("/api", createRoutes(db, allowAfterHoursBooking));
   app.use("/api", createWorkflowRoutes(db, resetEnabled));
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -8,7 +8,7 @@ function startServer(): void {
   initializeDatabase(db);
   seedDemoData(db);
 
-  const app = createApp(db, config.frontendOrigins, config.resetEnabled);
+  const app = createApp(db, config.frontendOrigins, config.resetEnabled, config.allowAfterHoursBooking);
   const server = app.listen(config.port, config.host, () => {
     console.log(`BoloCare API listening on http://localhost:${config.port}`);
   });

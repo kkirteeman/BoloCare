@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Router } from "express";
 import type { SqliteDatabase } from "./db";
 import { AppError } from "./errors";
@@ -12,6 +12,7 @@ type Medicine = {
   form: string;
   qty: number;
   reorderLevel: number;
+  stockTracked: 0 | 1;
 };
 
 type Item = {
@@ -78,7 +79,8 @@ function integer(value: unknown, name: string, min = 1, max = 10000): number {
 }
 
 function matchingMedicine(original: Medicine, proposed: Medicine) {
-  return original.id !== proposed.id && original.salt === proposed.salt &&
+  return original.stockTracked === 1 && proposed.stockTracked === 1 &&
+    original.id !== proposed.id && original.salt === proposed.salt &&
     original.strength === proposed.strength && original.form === proposed.form;
 }
 
@@ -101,7 +103,7 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
   const router = Router();
   const changedAt = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
   const medicineSelect =
-    "SELECT id, name, active_ingredient AS salt, strength, form, quantity_on_hand AS qty, reorder_level AS reorderLevel FROM medicines";
+    "SELECT id, name, active_ingredient AS salt, strength, form, quantity_on_hand AS qty, reorder_level AS reorderLevel, stock_tracked AS stockTracked FROM medicines";
   const prescriptionSelect = [
     "SELECT p.id, p.appointment_id AS appointmentId, a.doctor_id AS doctorId,",
     "p.status, a.status AS appointmentStatus, p.approved_by_doctor_id AS approvedByDoctorId,",
@@ -123,7 +125,7 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
 
   function getMedicine(id: string) {
     const medicine = db.prepare(medicineSelect + " WHERE id = ?").get(id) as Medicine | undefined;
-    if (!medicine) throw new AppError("Medicine was not found in the demo inventory.", 404);
+    if (!medicine) throw new AppError("This medicine record could not be found.", 404);
     return medicine;
   }
 
@@ -204,6 +206,48 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
     return current;
   }
 
+  function catalogMedicineName(value: string) {
+    return value.replace(/[-‐‑–]/g, " ").trim().replace(/\s+/g, " ").toLowerCase();
+  }
+
+  function recordUnlistedTablet(input: unknown) {
+    const raw = object(input);
+    const name = field(raw.name, "Tablet name", 100).replace(/\s+/g, " ");
+    const strength = field(raw.strength ?? "", "Tablet strength", 32, true).replace(/\s+/g, " ");
+    if (!/[\p{L}]/u.test(name)) {
+      throw new AppError("Enter the tablet name.", 400);
+    }
+    const strengthPattern = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)\s*(?:mcg|mg|g|iu)$/i;
+    if (strength && !strengthPattern.test(strength)) {
+      throw new AppError("Check the optional tablet strength. Include its unit if entered.", 400);
+    }
+
+    const catalogName = catalogMedicineName(name);
+    const trackedMedicines = db.prepare("SELECT name FROM medicines WHERE stock_tracked = 1").all() as { name: string }[];
+    if (trackedMedicines.some((medicine) => catalogMedicineName(medicine.name) === catalogName)) {
+      throw new AppError("This tablet already has a catalogue entry. Select it and verify its strength.", 409);
+    }
+
+    const label = [catalogName, strength.replace(/\s+/g, "")].join("\0").toLowerCase();
+    const id = "unlisted-" + createHash("sha256").update(label).digest("hex");
+    const displayName = name + " (" + (strength || "strength not recorded") + ")";
+    const existingName = db.prepare("SELECT id FROM medicines WHERE name = ?").get(displayName) as { id: string } | undefined;
+    if (existingName && existingName.id !== id) {
+      throw new AppError("A medicine with that name and strength is already recorded. Select it in the draft.", 409);
+    }
+    db.prepare(
+      "INSERT INTO medicines (id, name, active_ingredient, strength, form, stock_tracked) " +
+      "VALUES (?, ?, '', ?, 'Tablet', 0) ON CONFLICT(id) DO NOTHING",
+    ).run(id, displayName, strength);
+    return id;
+  }
+
+  function draftMedicineId(raw: Record<string, unknown>) {
+    if (raw.unlistedMedicine === undefined) return field(raw.medicineId, "Medicine");
+    if (raw.medicineId) throw new AppError("Choose a listed medicine or enter an unlisted tablet.", 400);
+    return recordUnlistedTablet(raw.unlistedMedicine);
+  }
+
   function draftItems(values: unknown): Omit<Item, "id">[] {
     if (!Array.isArray(values) || values.length === 0 || values.length > 20) {
       throw new AppError("Enter between 1 and 20 medicine lines.", 400);
@@ -211,7 +255,7 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
     return values.map((value: unknown) => {
       const raw = object(value);
       const item = {
-        medicineId: field(raw.medicineId, "Medicine"),
+        medicineId: draftMedicineId(raw),
         dosage: field(raw.dosage, "Dosage"),
         frequency: field(raw.frequency, "Frequency"),
         duration: field(raw.duration, "Duration"),
@@ -374,6 +418,9 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
 
   function dispensingMedicine(item: Item, doctorId: string, request: Substitution | undefined) {
     const original = getMedicine(item.medicineId);
+    if (original.stockTracked === 0) {
+      throw new AppError("No pharmacy stock record for " + original.name + ".", 409);
+    }
     if (!request) return original;
 
     const proposed = getMedicine(request.proposedMedicineId);
@@ -443,6 +490,7 @@ export function createWorkflowRoutes(db: SqliteDatabase, resetEnabled: boolean):
   router.post("/stock-requests", (request, response) => {
     const body = object(request.body);
     const medicine = getMedicine(field(body.medicineId, "Medicine"));
+    if (medicine.stockTracked === 0) throw new AppError("This medicine has no pharmacy stock record.", 409);
     const quantity = integer(body.quantity, "Quantity");
     const id = randomUUID();
     db.prepare("INSERT INTO stock_requests (id, medicine_id, quantity_requested) VALUES (?, ?, ?)")

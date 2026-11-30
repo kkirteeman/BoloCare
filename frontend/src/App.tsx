@@ -137,10 +137,13 @@ function loadWorkspaceForDoctor({ role, doctorId }: { role: Role; doctorId: stri
   return getWorkflow(role, assigned?.id ?? doctorId);
 }
 
-function MedicineOptions({ medicines }: { medicines: readonly Medicine[] }) {
+function MedicineOptions({
+  medicines, allowUnlisted = false,
+}: { medicines: readonly Medicine[]; allowUnlisted?: boolean }) {
   return (
     <>
       <option value="">Choose medicine</option>
+      {allowUnlisted && <option value="__unlisted__">Enter other tablet</option>}
       {medicines.map((medicine) => (
         <option key={medicine.id} value={medicine.id}>
           {medicine.name}
@@ -419,13 +422,17 @@ function availableBookingSession(doctor: ApiDoctor, requestedSession: string | u
   );
 }
 
+function dayAfter(date: string) {
+  const next = new Date(date + "T00:00:00Z");
+  next.setUTCDate(next.getUTCDate() + 1);
+  return next.toISOString().slice(0, 10);
+}
+
 async function resolveVoiceBookingSlot(doctor: ApiDoctor, date: string, requestedSession: string | undefined) {
   const session = availableBookingSession(doctor, requestedSession);
   if (session) return { doctor, date, session, note: "" };
 
-  const followingDate = new Date(date + "T00:00:00Z");
-  followingDate.setUTCDate(followingDate.getUTCDate() + 1);
-  const nextDate = followingDate.toISOString().slice(0, 10);
+  const nextDate = dayAfter(date);
   const nextDoctors = await listDoctors(nextDate);
   const nextDoctor = nextDoctors.find((entry) => entry.id === doctor.id);
   if (nextDoctor) {
@@ -630,10 +637,13 @@ type PrescriptionMedicineRowProps = {
   onRequest: (medicineId: string) => void;
 };
 
-function MedicineStockBadge({ dispensed, enough }: { dispensed: boolean; enough: boolean }) {
+function MedicineStockBadge({
+  dispensed, enough, medicine,
+}: { dispensed: boolean; enough: boolean; medicine?: Medicine }) {
   if (dispensed) return <Badge>Dispensed</Badge>;
+  if (!medicine || medicine.stockTracked === 0) return <Badge tone="neutral">No stock record</Badge>;
   if (enough) return <Badge>Available</Badge>;
-  return <Badge tone="red">Insufficient stock</Badge>;
+  return <Badge tone="red">{medicine.qty === 0 ? "Out of stock" : "Insufficient stock"}</Badge>;
 }
 
 function substituteName(medicine?: Medicine) {
@@ -693,7 +703,7 @@ function dispensingStock(
   item: Prescription["items"][number],
 ) {
   const actual = medicines.find((medicine) => medicine.id === line.medicineId);
-  const enough = (actual?.qty ?? 0) >= (requiredStock.get(line.medicineId) ?? item.quantity);
+  const enough = actual?.stockTracked !== 0 && (actual?.qty ?? 0) >= (requiredStock.get(line.medicineId) ?? item.quantity);
   return { actual, enough };
 }
 
@@ -722,7 +732,7 @@ function canDispensePlan(
   if (substitutions.some((request) => request.status === "pending")) return false;
   return [...requiredStock].every(([id, quantity]) => {
     const medicine = medicines.find((entry) => entry.id === id);
-    return (medicine?.qty ?? 0) >= quantity;
+    return medicine?.stockTracked !== 0 && (medicine?.qty ?? 0) >= quantity;
   });
 }
 
@@ -741,12 +751,12 @@ function PrescriptionMedicineRow({
     <div className="medicine-detail">
       <div>
         <strong>{original.name}</strong>
-        <MedicineStockBadge enough={enough} dispensed={prescriptionStatus === "dispensed"} />
+        <MedicineStockBadge medicine={actual} enough={enough} dispensed={prescriptionStatus === "dispensed"} />
       </div>
       <p>{[item.dosage, item.frequency, item.food, item.duration].filter(Boolean).join(" · ")}</p>
       <PrescriptionQuantity quantity={item.quantity} form={original.form} />
       <MedicineSubstitutionStatus status={status} actual={actual} />
-      {canOfferAlternatives(isPharmacy, enough, prescriptionStatus, status) && (
+      {original.stockTracked !== 0 && canOfferAlternatives(isPharmacy, enough, prescriptionStatus, status) && (
         <SubstitutionOptions
           item={item}
           original={original}
@@ -785,11 +795,6 @@ function activeDoctorId(doctors: ApiDoctor[], preferredId: string) {
 
 function selectedReceptionRow(appointment?: ApiAppointment) {
   return appointment && receptionAppointment(appointment);
-}
-
-function doctorsForDate(date: string, dated: { date: string; doctors: ApiDoctor[] } | null, current: ApiDoctor[]) {
-  if (dated?.date === date) return dated.doctors;
-  return date === getClinicDate() ? current : [];
 }
 
 function receptionDefaultDoctor(doctors: ApiDoctor[]) {
@@ -936,6 +941,7 @@ function useBookingForm() {
     null,
   );
   const [bookingDate, setBookingDate] = useState(getClinicDate);
+  const suggestedBookingDate = useRef<string | null>(null);
   const [datedDoctors, setDatedDoctors] = useState<{ date: string; doctors: ApiDoctor[] } | null>(
     null,
   );
@@ -945,7 +951,7 @@ function useBookingForm() {
   const [bookingPatientId, setBookingPatientId] = useState("");
   const [bookingDoctorId, setBookingDoctorId] = useState("doctor-sharma");
   const [bookingSaving, setBookingSaving] = useState(false);
-  return { booking, setBooking, editingPatient, setEditingPatient, bookingDate, setBookingDate, datedDoctors, setDatedDoctors, bookingAppointmentId, setBookingAppointmentId, lastBooked, setLastBooked, bookingStep, setBookingStep, bookingPatientId, setBookingPatientId, bookingDoctorId, setBookingDoctorId, bookingSaving, setBookingSaving };
+  return { booking, setBooking, editingPatient, setEditingPatient, bookingDate, setBookingDate, suggestedBookingDate, datedDoctors, setDatedDoctors, bookingAppointmentId, setBookingAppointmentId, lastBooked, setLastBooked, bookingStep, setBookingStep, bookingPatientId, setBookingPatientId, bookingDoctorId, setBookingDoctorId, bookingSaving, setBookingSaving };
 }
 
 function useCommandState() {
@@ -1184,27 +1190,57 @@ function useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy
   return { pageHeading, patientList, visitEditor };
 }
 
-function useBookingAvailability({ modal, bookingDate, receptionAppointments, setDatedDoctors, setFormError }: {
+function useBookingAvailability({
+  modal, bookingDate, bookingDoctorId, receptionAppointments, suggestedBookingDate,
+  setDatedDoctors, setBookingDate, setBooking, setFormError,
+}: {
   modal: Modal;
   bookingDate: string;
+  bookingDoctorId: string;
   receptionAppointments: ApiAppointment[];
+  suggestedBookingDate: React.RefObject<string | null>;
   setDatedDoctors: (value: { date: string; doctors: ApiDoctor[] }) => void;
+  setBookingDate: (value: string) => void;
+  setBooking: React.Dispatch<React.SetStateAction<Patient>>;
   setFormError: (value: string) => void;
 }) {
   useEffect(() => {
     if (modal !== "booking" || !bookingDate) return;
     let active = true;
-    listDoctors(bookingDate)
-      .then((doctors) => {
-        if (active) setDatedDoctors({ date: bookingDate, doctors });
-      })
-      .catch((error: unknown) => {
-        if (active) setFormError(errorMessage(error));
+    function applyAvailability(date: string, doctors: ApiDoctor[]) {
+      if (!active) return;
+      const doctor = doctors.find(({ id }) => id === bookingDoctorId);
+      const suggested = preferredSession(doctor);
+      setDatedDoctors({ date, doctors });
+      setBooking((current) => {
+        const selected = sessionForBooking(doctor, current.session);
+        return { ...current, session: selected?.available ? selected.label : (suggested?.label ?? "") };
       });
-    return () => {
-      active = false;
-    };
-  }, [modal, bookingDate, receptionAppointments]);
+    }
+
+    async function checkAvailability() {
+      const doctors = await listDoctors(bookingDate);
+      if (!active) return;
+      const chosenDoctor = doctors.find(({ id }) => id === bookingDoctorId);
+      if (suggestedBookingDate.current === bookingDate && chosenDoctor && !preferredSession(chosenDoctor)) {
+        const nextDate = dayAfter(bookingDate);
+        const nextDoctors = await listDoctors(nextDate);
+        const nextDoctor = nextDoctors.find(({ id }) => id === bookingDoctorId);
+        if (active && suggestedBookingDate.current === bookingDate && preferredSession(nextDoctor)) {
+          suggestedBookingDate.current = null;
+          setBookingDate(nextDate);
+          applyAvailability(nextDate, nextDoctors);
+          return;
+        }
+      }
+      applyAvailability(bookingDate, doctors);
+    }
+
+    void checkAvailability().catch((error: unknown) => {
+      if (active) setFormError(errorMessage(error));
+    });
+    return () => { active = false; };
+  }, [modal, bookingDate, bookingDoctorId, receptionAppointments, suggestedBookingDate]);
 }
 
 function useCommandTranscript({ pendingTranscript, setPendingTranscript, commandVersion, commandField, processInput }: {
@@ -1239,14 +1275,17 @@ function useStockRequestForm() {
 
 export default function App() {
   const { approvalFilter, setApprovalFilter, role, setRole, tab, setTab, modal, setModal, search, setSearch, directorySearch, setDirectorySearch, filter, setFilter, selectedId, setSelectedId, consultingDoctorId, setConsultingDoctorId, queueDate, setQueueDate, historyPatient, setHistoryPatient } = useWorkspaceNavigation();
-  const { booking, setBooking, editingPatient, setEditingPatient, bookingDate, setBookingDate, datedDoctors, setDatedDoctors, bookingAppointmentId, setBookingAppointmentId, lastBooked, setLastBooked, bookingStep, setBookingStep, bookingPatientId, setBookingPatientId, bookingDoctorId, setBookingDoctorId, bookingSaving, setBookingSaving } = useBookingForm();
+  const { booking, setBooking, editingPatient, setEditingPatient, bookingDate, setBookingDate, suggestedBookingDate, datedDoctors, setDatedDoctors, bookingAppointmentId, setBookingAppointmentId, lastBooked, setLastBooked, bookingStep, setBookingStep, bookingPatientId, setBookingPatientId, bookingDoctorId, setBookingDoctorId, bookingSaving, setBookingSaving } = useBookingForm();
   const { text, setText, voice, setVoice, reply, setReply, voiceBooking, setVoiceBooking, voiceBookingBusy, commandField, commandVersion, incompleteVisit, pendingTranscript, setPendingTranscript } = useCommandState();
   const { rx, setRx, draftDirty, setDraftDirty, draftRevision, setDraftRevision, advice, setAdvice, tests, setTests } = usePrescriptionDraft();
   const { resetText, setResetText, toast, setToast, formError, setFormError, confirmation, setConfirmation, actionBusy, setActionBusy, busy } = useActionFeedback();
   const { store, setStore, receptionPatients, setReceptionPatients, patientCount, setPatientCount, receptionAppointments, setReceptionAppointments, receptionDoctors, setReceptionDoctors, receptionReady, setReceptionReady, receptionLoading, setReceptionLoading, receptionError, setReceptionError, workspace, reloadReceptionData } = useReceptionData(role, tab);
   const { patientSearchResults, patientSearchLoading } = usePatientDirectorySearch({ role, tab, search: directorySearch, receptionReady, patientCount, setReceptionError });
   const { pageHeading, patientList, visitEditor } = useWorkspaceFocus({ role, tab, modal, confirmation, bookingSaving, busy, commandField, setModal, setConfirmation });
-  useBookingAvailability({ modal, bookingDate, receptionAppointments, setDatedDoctors, setFormError });
+  useBookingAvailability({
+    modal, bookingDate, bookingDoctorId, receptionAppointments, suggestedBookingDate,
+    setDatedDoctors, setBookingDate, setBooking, setFormError,
+  });
   const { stockMedicineId, setStockMedicineId, stockQty, setStockQty } = useStockRequestForm();
   function switchRole(next: Role) {
     incompleteVisit.current = null;
@@ -1303,8 +1342,11 @@ export default function App() {
   const doctorSubstitutions = store.substitutions.filter(
     (request) => request.doctorId === doctorId,
   );
-  const bookingDoctors = doctorsForDate(bookingDate, datedDoctors, receptionDoctors);
-  const selectedBookingDoctor = bookingDoctors.find((doctor) => doctor.id === bookingDoctorId);
+  const bookingAvailabilityLoaded = datedDoctors?.date === bookingDate;
+  const bookingDoctors = bookingAvailabilityLoaded ? datedDoctors.doctors : receptionDoctors;
+  const selectedBookingDoctor = bookingAvailabilityLoaded
+    ? bookingDoctors.find((doctor) => doctor.id === bookingDoctorId)
+    : undefined;
   const chosenSession = sessionForBooking(selectedBookingDoctor, booking.session);
   const defaultBookingDoctor = receptionDefaultDoctor(receptionDoctors);
 
@@ -1389,6 +1431,8 @@ export default function App() {
       receptionDoctors, defaultBookingDoctor, patient, patientId, appointment, schedule,
     );
     setVoiceBooking(null);
+    suggestedBookingDate.current = schedule ? null : initial.date;
+    setDatedDoctors(null);
     setBookingDate(initial.date);
     setBooking(initial.patient);
     setBookingAppointmentId(initial.appointmentId);
@@ -1397,6 +1441,14 @@ export default function App() {
     setBookingStep(0);
     setFormError("");
     setModal("booking");
+  }
+
+  function changeBookingDate(date: string) {
+    suggestedBookingDate.current = null;
+    setDatedDoctors(null);
+    setBookingDate(date);
+    setBooking((current) => ({ ...current, session: "" }));
+    setFormError("");
   }
 
   function startRegistration() {
@@ -1761,26 +1813,52 @@ export default function App() {
     return isDoctor && !!selected && !editingLocked;
   }
 
+  function returnToDictation(selectTranscript = false) {
+    const field = commandField.current;
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    if (selectTranscript) field.select();
+  }
+
+  function clarifyDoctorCommand(respond: VoiceReply, message: string) {
+    respond("Needs clarification", message);
+    returnToDictation(true);
+  }
+
   function processDoctorCommand(value: string, respond: VoiceReply) {
     if (!canEditConsultation()) {
       respond("Needs clarification", "Open a consultation with an editable prescription first.");
       return;
     }
-    const result = parsePrescriptionCommand(value, store.medicines);
-    if (!result.item && !result.advice && !result.tests) {
-      respond(
-        "Needs clarification",
-        result.message || "Check the transcript and fill in the missing fields.",
-      );
-      return;
+    const result = parsePrescriptionCommand(value, store.medicines, rx);
+    switch (result.kind) {
+      case "invalid":
+        clarifyDoctorCommand(respond, result.message);
+        return;
+      case "add":
+        setRx((current) => appendPrescriptionLine(current, result.item));
+        break;
+      case "replace": {
+        const replacement = result.item ?? { ...blankItem, ...result.target };
+        setRx((current) => current.map((line, index) => index === result.row ? replacement : line));
+        break;
+      }
     }
 
-    const { item, advice, tests } = result;
+    const needsDirections = result.kind === "replace" && !result.item;
     setText("");
-    if (item) setRx((current) => appendPrescriptionLine(current, item));
     setDraftDirty(true);
-    appendPrescriptionNotes(advice, tests);
-    respond("Confirmation required", "Review the prescription, then save the draft.");
+    appendPrescriptionNotes(result.advice, result.tests);
+    respond("Confirmation required", needsDirections
+      ? "Medicine replaced. Add its directions before saving."
+      : "Draft updated. Review the fields below before saving.");
+    returnToDictation();
+  }
+
+  function showUnrecordedStock(name: string, respond: VoiceReply) {
+    setText("");
+    respond("Ready", "No pharmacy stock record for " + name + ".");
+    returnToDictation();
   }
 
   function processPharmacyCommand(value: string, respond: VoiceReply) {
@@ -1792,13 +1870,32 @@ export default function App() {
       );
       return;
     }
+    if (command.kind === "missing") {
+      respond("Needs clarification", command.message);
+      returnToDictation(true);
+      return;
+    }
+    if (command.kind === "unrecorded") {
+      showUnrecordedStock(command.name, respond);
+      return;
+    }
     if (command.kind === "search") {
+      const { name, qty, stockTracked } = command.medicine;
+      if (stockTracked === 0) {
+        showUnrecordedStock(name, respond);
+        return;
+      }
       setText("");
-      setSearch(command.medicine.name);
-      respond("Ready", command.medicine.name + ": " + command.medicine.qty + " units available.");
+      setSearch(name);
+      respond("Ready", name + (qty === 0 ? ": out of stock (0 units)." : ": " + qty + " units available."));
+      returnToDictation();
       return;
     }
     if (command.kind === "stock") {
+      if (command.medicine.stockTracked === 0) {
+        showUnrecordedStock(command.medicine.name, respond);
+        return;
+      }
       setText("");
       openStock(command.medicine.id, command.quantity);
       respond("Confirmation required", "Check the medicine and quantity.");
@@ -1901,7 +1998,7 @@ export default function App() {
   function confirmedBookingSession() {
     if (!canSubmitPatientForm()) return undefined;
     if (!chosenSession?.available) {
-      setFormError("Choose an available doctor and OPD session.");
+      setFormError("Choose an available appointment time.");
       return undefined;
     }
     return chosenSession;
@@ -1968,6 +2065,7 @@ export default function App() {
         tests,
       });
       setDraftRevision(prescription.revision);
+      setRx(prescription.items);
       setDraftDirty(false);
       setStore((current) => ({
         ...current,
@@ -2084,7 +2182,8 @@ export default function App() {
   const { pageTitle, isAppointments, showVoice } = workspacePageVisibility(role, tab, canEditConsultation());
   const receptionRows = receptionRowsForTab(tab, receptionAppointments, historyPatient);
   const filteredPatients = filterPatientRows(isReception ? receptionRows : doctorQueue, search, false, filter, isReception);
-  const filteredMeds = store.medicines.filter((medicine) =>
+  const inventoryMedicines = store.medicines.filter((medicine) => medicine.stockTracked !== 0);
+  const filteredMeds = inventoryMedicines.filter((medicine) =>
     (medicine.name + " " + medicine.salt + " " + medicine.strength)
       .toLowerCase()
       .includes(search.trim().toLowerCase()),
@@ -2226,7 +2325,7 @@ export default function App() {
             search={search}
             setSearch={setSearch}
             showInventory={isPharmacy}
-            store={store}
+            medicineCount={inventoryMedicines.length}
           />
 
           <SubstitutionRequests
@@ -2265,6 +2364,7 @@ export default function App() {
       <WorkspaceModal
         bookingDialog={{
           bookingDate,
+          bookingAvailabilityLoaded,
           bookingDoctorId,
           bookingDoctors,
           bookingStep,
@@ -2277,7 +2377,7 @@ export default function App() {
           savePatientEdit,
           selectedBookingDoctor,
           setBooking,
-          setBookingDate,
+          setBookingDate: changeBookingDate,
           setBookingDoctorId,
           setBookingPatientId,
           setBookingStep,
@@ -2468,6 +2568,7 @@ function isComposingInput(input: InputEvent) {
 
 function isWholeTranscript(input: InputEvent, value: string, previous: string) {
   if (isComposingInput(input) || value.trim().length <= 1) return false;
+  if (input.inputType === "insertFromPaste" || input.inputType === "insertReplacementText") return true;
   return !previous || input.data === value;
 }
 
@@ -2575,6 +2676,7 @@ function patientBookingTitle(modal: Modal, step: number, appointmentId: string |
 function PatientBookingDialog(props: {
   booking: Patient;
   bookingAppointmentId: string | null;
+  bookingAvailabilityLoaded: boolean;
   bookingDate: string;
   bookingDoctorId: string;
   bookingDoctors: ApiDoctor[];
@@ -2591,7 +2693,7 @@ function PatientBookingDialog(props: {
   savePatientEdit: () => Promise<void>;
   selectedBookingDoctor: ApiDoctor | undefined;
   setBooking: React.Dispatch<React.SetStateAction<Patient>>;
-  setBookingDate: React.Dispatch<React.SetStateAction<string>>;
+  setBookingDate: (date: string) => void;
   setBookingDoctorId: React.Dispatch<React.SetStateAction<string>>;
   setBookingPatientId: React.Dispatch<React.SetStateAction<string>>;
   setBookingStep: React.Dispatch<React.SetStateAction<number>>;
@@ -2627,6 +2729,8 @@ function PatientBookingDialog(props: {
             />
             <BookingScheduleFields
               booking={props.booking}
+              bookingAvailabilityLoaded={props.bookingAvailabilityLoaded}
+              availabilityError={props.formError}
               bookingDate={props.bookingDate}
               bookingDoctorId={props.bookingDoctorId}
               bookingDoctors={props.bookingDoctors}
@@ -2679,7 +2783,7 @@ function PatientBookingDialog(props: {
       )}
       <BookingDialogActions
         bookingAppointmentId={props.bookingAppointmentId}
-        bookingDate={props.bookingDate}
+        hasAvailableTime={sessionForBooking(props.selectedBookingDoctor, props.booking.session)?.available === true}
         bookingSaving={props.bookingSaving}
         bookingStep={props.bookingStep}
         confirmBooking={props.confirmBooking}
@@ -2824,7 +2928,7 @@ function StockRequestForm({
           value={stockMedicineId}
           onChange={(event) => setStockMedicineId(event.target.value)}
         >
-          <MedicineOptions medicines={store.medicines} />
+          <MedicineOptions medicines={store.medicines.filter((medicine) => medicine.stockTracked !== 0)} />
         </select>
       </label>
       <label className="standalone-label">
@@ -3114,7 +3218,7 @@ function VoiceCommandCard({
 
 function VoiceCommandReply({ reply, voice }: { reply: string; voice: VoiceState }) {
   if (!reply) return null;
-  const isError = voice === "Error";
+  const isError = voice === "Error" || voice === "Needs clarification";
   return (
     <div className={isError ? "assistant-reply error" : "assistant-reply "} role="status">
       <Icon name={isError ? "help" : "spark"} size={17} />
@@ -3277,6 +3381,47 @@ function AddConsultationMedicine({
   );
 }
 
+function PrescriptionMedicineField({
+  item, medicines, disabled, edit,
+}: { item: RxItem; medicines: Medicine[]; disabled: boolean; edit: (patch: Partial<RxItem>) => void }) {
+  const { unlistedMedicine } = item;
+  return (
+    <div className="prescription-medicine-fields">
+      <label>
+        Medicine
+        <select value={unlistedMedicine ? "__unlisted__" : item.medicineId} disabled={disabled}
+          onChange={(event) => {
+            const id = event.target.value;
+            if (id === "__unlisted__") {
+              edit({ medicineId: "", unlistedMedicine: { name: "", strength: "" } });
+            } else {
+              edit({ medicineId: id, unlistedMedicine: undefined });
+            }
+          }}
+        >
+          <MedicineOptions medicines={medicines} allowUnlisted />
+        </select>
+      </label>
+      {unlistedMedicine && (
+        <>
+          <label>
+            Tablet name
+            <input value={unlistedMedicine.name} maxLength={100} disabled={disabled}
+              onChange={(event) => edit({ unlistedMedicine: { ...unlistedMedicine, name: event.target.value } })}
+            />
+          </label>
+          <label>
+            Tablet strength (optional)
+            <input value={unlistedMedicine.strength} maxLength={32} disabled={disabled}
+              onChange={(event) => edit({ unlistedMedicine: { ...unlistedMedicine, strength: event.target.value } })}
+            />
+          </label>
+        </>
+      )}
+    </div>
+  );
+}
+
 function ConsultationMedicineFields({
   index, item, fieldsDisabled, editingLocked, actionBusy, editRxItem, medicines, onRemove,
 }: Pick<Parameters<typeof ConsultationEditor>[0], "editingLocked" | "actionBusy" | "editRxItem"> & {
@@ -3288,16 +3433,12 @@ function ConsultationMedicineFields({
 }) {
   return (
     <div className="rx-editor">
-      <label>
-        Medicine
-        <select
-          value={item.medicineId}
-          disabled={fieldsDisabled}
-          onChange={(event) => editRxItem(index, { medicineId: event.target.value })}
-        >
-          <MedicineOptions medicines={medicines} />
-        </select>
-      </label>
+      <PrescriptionMedicineField
+        item={item}
+        medicines={medicines}
+        disabled={fieldsDisabled}
+        edit={(patch) => editRxItem(index, patch)}
+      />
       <label>
         Dosage
         <input
@@ -3548,14 +3689,14 @@ function MedicineInventory({
   search,
   setSearch,
   showInventory,
-  store,
+  medicineCount,
 }: {
   filteredMeds: Medicine[];
   openStock: (medicineId?: string, quantity?: number) => void;
   search: string;
   setSearch: React.Dispatch<React.SetStateAction<string>>;
   showInventory: boolean;
-  store: Workflow;
+  medicineCount: number;
 }) {
   if (!(showInventory)) return null;
   return (
@@ -3568,7 +3709,7 @@ function MedicineInventory({
       <div className="table-toolbar">
         <div className="table-tabs">
           <button className="selected">
-            All medicines <span>{store.medicines.length}</span>
+            All medicines <span>{medicineCount}</span>
           </button>
         </div>
         <div className="search-field">
@@ -4044,6 +4185,7 @@ function modalIsBusy(actionBusy: boolean, bookingSaving: boolean) {
 function WorkspaceModal(props: React.ComponentProps<typeof DemoResetForm> & {
   bookingDialog: Pick<React.ComponentProps<typeof PatientBookingDialog>,
     "bookingDate"
+    | "bookingAvailabilityLoaded"
     | "bookingDoctorId"
     | "bookingDoctors"
     | "bookingStep"
@@ -4393,13 +4535,9 @@ function DuplicatePatientNotice({
 
 function bookingSlotPresentation(session: ApiSession, selected: boolean) {
   const availability = session.available
-    ? { title: "OPD queue", description: `${session.bookedCount} booked` }
+    ? { title: "Appointment queue", description: `${session.bookedCount} booked` }
     : { title: "Session unavailable", description: "Unavailable" };
   return { ...availability, className: selected ? "chosen" : "" };
-}
-
-function hasNoDoctorsForDate(date: string, doctors: ApiDoctor[]) {
-  return !!date && doctors.length === 0;
 }
 
 function doctorSessions(doctor?: ApiDoctor) {
@@ -4408,6 +4546,8 @@ function doctorSessions(doctor?: ApiDoctor) {
 
 function BookingScheduleFields({
   booking,
+  bookingAvailabilityLoaded,
+  availabilityError,
   bookingDate,
   bookingDoctorId,
   bookingDoctors,
@@ -4420,6 +4560,8 @@ function BookingScheduleFields({
   setFormError,
 }: {
   booking: Patient;
+  bookingAvailabilityLoaded: boolean;
+  availabilityError: string;
   bookingDate: string;
   bookingDoctorId: string;
   bookingDoctors: ApiDoctor[];
@@ -4427,7 +4569,7 @@ function BookingScheduleFields({
   modal: Modal;
   selectedBookingDoctor: ApiDoctor | undefined;
   setBooking: React.Dispatch<React.SetStateAction<Patient>>;
-  setBookingDate: React.Dispatch<React.SetStateAction<string>>;
+  setBookingDate: (date: string) => void;
   setBookingDoctorId: React.Dispatch<React.SetStateAction<string>>;
   setFormError: React.Dispatch<React.SetStateAction<string>>;
 }) {
@@ -4442,11 +4584,7 @@ function BookingScheduleFields({
               min={getClinicDate()}
               value={bookingDate}
               disabled={bookingSaving}
-              onChange={(event) => {
-                setBookingDate(event.target.value);
-                setBooking((current) => ({ ...current, session: "" }));
-                setFormError("");
-              }}
+              onChange={(event) => setBookingDate(event.target.value)}
             />
           </label>
           <label className="standalone-label">
@@ -4459,6 +4597,7 @@ function BookingScheduleFields({
                   (item) => item.id === e.target.value,
                 );
                 setBookingDoctorId(e.target.value);
+                setFormError("");
                 if (doctor) {
                   const nextSession = preferredSession(doctor);
                   setBooking((current) => ({
@@ -4477,13 +4616,18 @@ function BookingScheduleFields({
               ))}
             </select>
           </label>
-          <label className="standalone-label">OPD sessions</label>
-          {hasNoDoctorsForDate(bookingDate, bookingDoctors) && (
-            <div className="inline-message">No doctors available on this date.</div>
-          )}
+          <label className="standalone-label">Appointment times</label>
+          <BookingAvailabilityMessage
+            date={bookingDate}
+            doctor={selectedBookingDoctor}
+            doctors={bookingDoctors}
+            loaded={bookingAvailabilityLoaded}
+            error={availabilityError}
+            onNextDay={() => setBookingDate(dayAfter(bookingDate))}
+          />
           <div className="session-options">
             {doctorSessions(selectedBookingDoctor).map((session) => {
-              const selected = booking.session === session.label;
+              const selected = session.available && booking.session === session.label;
               const presentation = bookingSlotPresentation(session, selected);
               return (
                 <button
@@ -4491,6 +4635,7 @@ function BookingScheduleFields({
                   type="button"
                   disabled={!session.available || bookingSaving}
                   className={presentation.className}
+                  aria-pressed={selected}
                   onClick={() =>
                     setBooking((current) => ({ ...current, session: session.label }))
                   }
@@ -4510,9 +4655,22 @@ function BookingScheduleFields({
   );
 }
 
-function missingBookingDate(modal: Modal, date: string) { return modal === "booking" && !date; }
-function bookingActionDisabled(ready: boolean, loading: boolean, saving: boolean, missingDate: boolean) {
-  return !ready || loading || saving || missingDate;
+function BookingAvailabilityMessage({
+  date, doctor, doctors, loaded, error, onNextDay,
+}: { date: string; doctor?: ApiDoctor; doctors: ApiDoctor[]; loaded: boolean; error: string; onNextDay: () => void }) {
+  if (!date || error) return null;
+  if (!loaded) return <div className="inline-message" role="status">Checking appointment times…</div>;
+  if (!doctors.length) return <div className="inline-message">No doctors available on this date.</div>;
+  if (!doctor || preferredSession(doctor)) return null;
+  return (
+    <div className="inline-message">
+      No times left for this date. <button type="button" className="text-button" onClick={onNextDay}>Try next day</button>
+    </div>
+  );
+}
+
+function bookingActionDisabled(ready: boolean, loading: boolean, saving: boolean, unavailable: boolean) {
+  return !ready || loading || saving || unavailable;
 }
 function appointmentActionLabel(step: number, appointmentId: string | null) {
   if (!step) return "Review appointment";
@@ -4527,7 +4685,7 @@ function bookingActionLabel(saving: boolean, modal: Modal, step: number, appoint
 
 function BookingDialogActions({
   bookingAppointmentId,
-  bookingDate,
+  hasAvailableTime,
   bookingSaving,
   bookingStep,
   confirmBooking,
@@ -4540,7 +4698,7 @@ function BookingDialogActions({
   setModal,
 }: {
   bookingAppointmentId: string | null;
-  bookingDate: string;
+  hasAvailableTime: boolean;
   bookingSaving: boolean;
   bookingStep: number;
   confirmBooking: () => Promise<void>;
@@ -4563,7 +4721,7 @@ function BookingDialogActions({
       </Button>
       <Button
         icon={bookingStep ? "check" : "arrow"}
-        disabled={bookingActionDisabled(receptionReady, receptionLoading, bookingSaving, missingBookingDate(modal, bookingDate))}
+        disabled={bookingActionDisabled(receptionReady, receptionLoading, bookingSaving, modal === "booking" && !hasAvailableTime)}
         onClick={() => {
           if (modal === "booking") void confirmBooking();
           else if (modal === "edit-patient") void savePatientEdit();

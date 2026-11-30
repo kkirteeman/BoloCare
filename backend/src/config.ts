@@ -21,6 +21,7 @@ export const config = {
   host: process.env.HOST || "127.0.0.1",
   databasePath: path.resolve(process.env.DATABASE_PATH ?? "./data/bolocare.sqlite"),
   frontendOrigins: parseOrigins(process.env.FRONTEND_ORIGINS),
+  allowAfterHoursBooking: process.env.ALLOW_AFTER_HOURS_BOOKING !== "false",
   resetEnabled: process.env.ENABLE_DEMO_RESET === "true" ||
     (process.env.ENABLE_DEMO_RESET === undefined && process.env.DATABASE_PATH === undefined),
 };

@@ -17,19 +17,6 @@ function readNumber(value?: string) {
   return value ? (numbers[value.toLowerCase()] ?? Number(value)) : 0;
 }
 
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function containsName(value: string, name: string) {
-  const escaped = escapeRegExp(name);
-  return new RegExp("(?<![\\p{L}\\p{N}])" + escaped + "(?![\\p{L}\\p{N}])", "iu").test(value);
-}
-
-function namedMedicines(value: string, medicines: Medicine[]) {
-  return medicines.filter((medicine) => containsName(value, medicine.name));
-}
-
 const patientName = /^[\p{L}\p{M}][\p{L}\p{M} .’'-]*$/u;
 
 function cleanCommand(value: string) {
@@ -234,9 +221,14 @@ function exactMedicine(name: string, medicines: Medicine[]) {
 function parseMedicineSearch(command: string, medicines: Medicine[]) {
   const exact = exactMedicine(command, medicines);
   if (exact) return { kind: "search" as const, medicine: exact };
-  if (!/^(?:check|find|search|is|do we have)\b/i.test(command)) return null;
-  const matches = namedMedicines(command, medicines);
-  return matches.length === 1 ? { kind: "search" as const, medicine: matches[0] } : null;
+
+  const prefix = /^(?:do we (?:have|stock)|is|(?:check|find|search)(?:\s+(?:for|(?:the\s+)?(?:availability|stock)(?:\s+(?:of|for))?))?)\b\s+/i;
+  if (!prefix.test(command)) return null;
+  const label = command.replace(prefix, "").replace(/\s+(?:in stock|available)(?:\s+(?:today|now))?$/i, "").trim();
+  const { medicine, message } = medicineByPrescriptionLabel(label, medicines);
+  if (medicine) return { kind: "search" as const, medicine };
+  if (!message) return { kind: "unrecorded" as const, name: label };
+  return { kind: "missing" as const, message };
 }
 
 export function parsePharmacyCommand(value: string, medicines: Medicine[]) {
@@ -256,61 +248,201 @@ export function prescriptionQuantity(item: Pick<RxItem, "dosage" | "frequency" |
 
 const advicePrefix = /^(?:advise(?:\s+the patient to)?|advice|precautions?(?:\s*(?:&|and)\s*advice)?)\b\s*:?\s*/i;
 const testsPrefix = /^(?:(?:recommended|recommend|order)\s+tests?\s*:|recommended\s+tests?\b|recommend(?:ed)?\b|order\b)\s*:?\s*/i;
+const spokenTest = /^(?:get|have)\s+[^.!?;\n]*\btests?\b/i;
+const strengthSuffix = /^(.+?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?\s*(?:mcg|mg|g|ml|iu))$/i;
+const directionsStart = /(?:\s*[,:\n]\s*|\s+)(?=(?:take\s+)?(?:\d+|[a-z]+)\s+tablets?\b)/i;
 
-export function parsePrescriptionCommand(
-  value: string,
-  medicines: Medicine[],
-): {
-  item?: RxItem;
-  message?: string;
-  advice?: string;
-  tests?: string;
-} {
-  const transcript = cleanCommand(value).replace(/\b(precautions?)\s+and\s+advice(?=\s*:)/gi, "$1 & advice");
-  const clauses = transcript.split(
-    /(?:[.;,!?]|\r?\n|(?<=\bdays?)\s+|\s+and\b)\s*(?:and\s+)?(?=(?:advise|advice|precautions?|recommend(?:ed)?|order)\b)/i,
-  );
-  const first = clauses[0].trim();
-  const notesOnly = advicePrefix.test(first) || testsPrefix.test(first);
-  const notes = notesOnly ? clauses : clauses.slice(1);
-  const advice: string[] = [];
-  const tests: string[] = [];
-  for (const clause of notes) {
-    const note = clause.trim();
-    const isAdvice = advicePrefix.test(note);
-    const content = note.replace(isAdvice ? advicePrefix : testsPrefix, "").trim();
-    if (!content) {
-      return { message: isAdvice ? "Say the advice to add." : "Say which tests to recommend." };
-    }
-    (isAdvice ? advice : tests).push(content);
-  }
-  const fields = { advice: advice.join("\n"), tests: tests.join("\n") };
-  if (notesOnly) return fields;
+type PrescriptionNotes = { advice?: string; tests?: string };
+type PrescriptionCommandResult = PrescriptionNotes & (
+  | { kind: "add"; item: RxItem }
+  | { kind: "replace"; row: number; target: MedicineReference; item?: RxItem }
+  | { kind: "notes" }
+  | { kind: "invalid"; message: string }
+);
 
-  const regimenText = first;
-  const names = namedMedicines(regimenText, medicines);
-  if (names.length !== 1) {
-    return {
-      message: "Enter one exact medicine name, including its listed strength.",
-    };
-  }
-  const item = prescribedMedicine(regimenText, names[0]);
-  if (!item) {
-    return {
-      message: "Enter a whole-tablet dose, daily frequency, and duration in days.",
-    };
-  }
-  return { item, ...fields };
+function invalidPrescription(message: string): PrescriptionCommandResult {
+  return { kind: "invalid", message };
 }
 
-function prescriptionRegimen(regimenText: string, medicine: Medicine) {
-  const command = regimenText.trim().toLowerCase();
-  const prefix = new RegExp(
-    "^(?:prescribe\\s+)?" + escapeRegExp(medicine.name.toLowerCase()) + "(?:\\s*,\\s*|\\s+)",
+function normalizeMedicineLabel(value: string) {
+  return value.replace(/[-‐‑–]/g, " ").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function normalizeMedicineStrength(value: string) {
+  return value.replace(/\s+/g, "").toLowerCase();
+}
+
+type MedicineReference = Pick<RxItem, "medicineId" | "unlistedMedicine">;
+
+type MedicineMatch =
+  | { medicine: Medicine; message?: never; unlistedMedicine?: never }
+  | { medicine?: never; message: string; unlistedMedicine?: never }
+  | { medicine?: never; message?: never; unlistedMedicine: NonNullable<RxItem["unlistedMedicine"]> };
+
+function medicineByPrescriptionLabel(label: string, medicines: Medicine[]): MedicineMatch {
+  const normalizedLabel = normalizeMedicineLabel(label);
+  const exact = medicines.filter((entry) => normalizeMedicineLabel(entry.name) === normalizedLabel);
+  if (exact.length === 1) return { medicine: exact[0] };
+
+  const match = strengthSuffix.exec(label);
+  if (!match) {
+    if (exact.length) return { message: "More than one medicine matches. Include the strength." };
+    return { unlistedMedicine: { name: label, strength: "" } };
+  }
+
+  const [, name, strength] = match;
+  const named = medicines.filter((entry) =>
+    normalizeMedicineLabel(entry.name) === normalizeMedicineLabel(name) ||
+    normalizeMedicineLabel(entry.name) === normalizeMedicineLabel(name + " (" + entry.strength + ")"),
   );
-  if (!prefix.test(command)) return null;
-  return /^(\d+|[a-z]+)\s+tablets?[\s,]+(once|twice|(?:one|1)\s+time|(?:two|2|three|3|four|4)\s+times)\s+(?:daily|a day|per day)(?:[\s,]+(before|after)\s+food)?[\s,]+for\s+(\d+|[a-z]+)\s+days?$/.exec(
-    command.replace(prefix, ""),
+  const matching = named.filter((entry) =>
+    normalizeMedicineStrength(entry.strength) === normalizeMedicineStrength(strength),
+  );
+  if (matching.length === 1) return { medicine: matching[0] };
+  if (matching.length > 1) return { message: "More than one medicine matches. Select it in the draft." };
+  if (!named.some((entry) => entry.stockTracked !== 0)) return { unlistedMedicine: { name, strength } };
+  return { message: "“" + name + "” isn’t listed at " + strength + ". Check the medicine and strength." };
+}
+
+function prescriptionMedicineTarget(match: MedicineMatch): MedicineReference | undefined {
+  if (match.medicine) return { medicineId: match.medicine.id };
+  if (!match.unlistedMedicine) return;
+  const { name, strength } = match.unlistedMedicine;
+  const sentence = /\b(?:i want|i would|could you|please|prescribe|give the patient|for (?:him|her|the patient)|they need|needs to|take a dose|diagnosis|advice|recommended tests)\b/i;
+  if (name.length > 100 || sentence.test(name) || !/^[\p{L}\p{N}][\p{L}\p{N} .()'’/‐‑–-]*$/u.test(name)) return;
+  return { medicineId: "", unlistedMedicine: { name: name.charAt(0).toUpperCase() + name.slice(1), strength } };
+}
+
+const medicineLeadIn = /^(?:(?:please|(?:i\s+(?:want|would like|need)\s+(?:you\s+)?to)|(?:can|could|would) you)\s+)?(?:prescribe|give|take)\s+/i;
+
+function prescriptionLabel(spoken: string) {
+  const mentions = spoken.split(/[.!?;](?=\s|$)\s*|[,:]\s*(?=(?:give|take|prescribe)\b)|\r?\n+/i)
+    .map((clause) => clause.trim().replace(medicineLeadIn, "").trim())
+    .filter(Boolean);
+  const names = new Set<string>();
+  const strengths = new Map<string, string>();
+  let label = "";
+  for (const mention of mentions) {
+    const strength = strengthSuffix.exec(mention);
+    const name = strength ? strength[1] : mention;
+    names.add(normalizeMedicineLabel(name));
+    if (strength) strengths.set(normalizeMedicineStrength(strength[2]), mention);
+    label = mention;
+  }
+  if (names.size !== 1 || strengths.size > 1) return undefined;
+  return strengths.values().next().value ?? label;
+}
+
+function splitMedicineDirections(text: string) {
+  const divider = directionsStart.exec(text);
+  if (!divider) return { label: text, directions: "" };
+  return {
+    label: text.slice(0, divider.index).trim(),
+    directions: text.slice(divider.index + divider[0].length).trim(),
+  };
+}
+
+function prescriptionNotes(value: string): { notes: PrescriptionNotes; message?: never } | { notes?: never; message: string } {
+  const collections = { advice: [] as string[], tests: [] as string[] };
+  if (!value) return { notes: {} };
+  const clauses = value.split(
+    /(?:[.;,!?]\s*|\r?\n+|\s+and\s+)(?:and\s+)?(?=(?:advise|advice|precautions?|recommend(?:ed)?|order|(?:get|have)\s+[^.!?;\n]*\btests?\b)\b)/i,
+  );
+  for (const clause of clauses) {
+    const note = clause.trim().replace(/[.!?;,]+$/, "");
+    if (testsPrefix.test(note)) {
+      const content = note.replace(testsPrefix, "").trim();
+      if (!content) return { message: "Say which tests to recommend." };
+      collections.tests.push(content);
+    } else if (spokenTest.test(note)) {
+      collections.tests.push(note);
+    } else if (advicePrefix.test(note) || /^take\b/i.test(note)) {
+      const content = note.replace(advicePrefix, "").trim();
+      if (!content) return { message: "Say the advice to add." };
+      collections.advice.push(content);
+    } else {
+      return { message: "Start extra instructions with “Advice” or “Recommended tests”." };
+    }
+  }
+  const notes = { advice: collections.advice.join("\n"), tests: collections.tests.join("\n") };
+  return { notes };
+}
+
+function draftMedicine(
+  text: string, medicines: Medicine[], allowMedicineOnly: boolean,
+): { target: MedicineReference; item?: RxItem; notes: PrescriptionNotes; message?: never } |
+   { target?: never; item?: never; notes?: never; message: string } {
+  const { label: spokenLabel, directions } = splitMedicineDirections(text);
+  const label = prescriptionLabel(spokenLabel);
+  if (!label) return { message: "Dictate one medicine and its directions at a time." };
+  const match = medicineByPrescriptionLabel(label, medicines);
+  const target = prescriptionMedicineTarget(match);
+  if (!target) return { message: match.message ?? "Say the tablet name." };
+
+  if (!directions && allowMedicineOnly) return { target, notes: {} };
+  const duration = /\bfor\s+(?:\d+|[a-z]+)\s+days?\b/i.exec(directions);
+  const end = duration ? duration.index + duration[0].length : directions.length;
+  const item = prescribedMedicine(directions.slice(0, end), target.medicineId);
+  if (!item) return { message: "Enter a whole-tablet dose, daily frequency, and duration in days." };
+
+  const afterDirections = directions.slice(end).replace(/^[\s,.:;!?]*(?:and\s+)?/i, "");
+  const notes = prescriptionNotes(afterDirections);
+  if (!notes.notes) return { message: notes.message };
+  return { target, item: { ...item, ...target }, notes: notes.notes };
+}
+
+function draftMedicineMatches(label: string, line: RxItem, medicines: Medicine[]) {
+  const medicine = medicines.find((entry) => entry.id === line.medicineId);
+  const name = line.unlistedMedicine?.name ?? medicine?.name;
+  if (!name) return false;
+
+  const stockRecordSuffix = medicine?.stockTracked === 0 ? name.lastIndexOf(" (") : -1;
+  const base = stockRecordSuffix >= 0 ? name.slice(0, stockRecordSuffix) : name;
+  if (normalizeMedicineLabel(label) === normalizeMedicineLabel(name) ||
+      normalizeMedicineLabel(label) === normalizeMedicineLabel(base)) return true;
+
+  const strength = strengthSuffix.exec(label);
+  return !!strength && normalizeMedicineLabel(strength[1]) === normalizeMedicineLabel(base) &&
+    normalizeMedicineStrength(strength[2]) === normalizeMedicineStrength(line.unlistedMedicine?.strength ?? medicine?.strength ?? "");
+}
+
+function parseMedicineReplacement(transcript: string, medicines: Medicine[], draft: RxItem[]): PrescriptionCommandResult {
+  const command = /^(?:replace|change|switch)\s+(?:the\s+medicine\s+)?(?:from\s+)?(.+?)\s+(?:with|to)\s+(.+)$/is.exec(transcript);
+  if (!command) return invalidPrescription("Say “Replace [current medicine] with [new medicine]”.");
+
+  const matches = (line: RxItem) => draftMedicineMatches(command[1], line, medicines);
+  const row = draft.findIndex(matches);
+  if (row < 0) return invalidPrescription("That medicine is not in this draft. Check the current medicine name.");
+  if (draft.some((line, index) => index > row && matches(line))) {
+    return invalidPrescription("More than one row matches. Say its strength or edit the intended row below.");
+  }
+  const next = draftMedicine(command[2], medicines, true);
+  if (!next.target) return invalidPrescription(next.message);
+
+  return {
+    kind: "replace",
+    row,
+    target: next.target,
+    item: next.item,
+    ...next.notes,
+  };
+}
+
+export function parsePrescriptionCommand(value: string, medicines: Medicine[], draft: RxItem[]): PrescriptionCommandResult {
+  const transcript = cleanCommand(value).replace(/\b(precautions?)\s+and\s+advice(?=\s*:)/gi, "$1 & advice");
+  if (/^(?:replace|change|switch)\b/i.test(transcript)) return parseMedicineReplacement(transcript, medicines, draft);
+  if (advicePrefix.test(transcript) || testsPrefix.test(transcript) || spokenTest.test(transcript)) {
+    const parsed = prescriptionNotes(transcript);
+    return parsed.notes ? { kind: "notes", ...parsed.notes } : invalidPrescription(parsed.message);
+  }
+  const parsed = draftMedicine(transcript, medicines, false);
+  if (!parsed.item) return invalidPrescription(parsed.message ?? "Enter the medicine and its directions.");
+  return { kind: "add", item: parsed.item, ...parsed.notes };
+}
+
+function prescriptionRegimen(directions: string) {
+  return /^(?:take\s+)?(\d+|[a-z]+)\s+tablets?[\s,]+(once|twice|(?:one|1)\s+time|(?:two|2|three|3|four|4)\s+times)\s+(?:daily|a day|per day)(?:[\s,]+(before|after)\s+food)?[\s,]+for\s+(\d+|[a-z]+)\s+days?$/i.exec(
+    directions.trim().toLowerCase(),
   );
 }
 
@@ -326,14 +458,14 @@ function dailyDoses(frequency: string) {
 
 const foodInstructions: Record<string, string> = { after: "After food", before: "Before food" };
 
-function prescribedMedicine(regimenText: string, medicine: Medicine): RxItem | null {
-  const match = prescriptionRegimen(regimenText, medicine);
+function prescribedMedicine(regimenText: string, medicineId: string): RxItem | null {
+  const match = prescriptionRegimen(regimenText);
   if (!match) return null;
   const dose = readNumber(match[1]);
   const days = readNumber(match[4]);
   if (!withinRange(dose, 1, 9) || !withinRange(days, 1, 90)) return null;
 
-  return formatPrescriptionLine(medicine.id, dose, days, dailyDoses(match[2]), match[3]);
+  return formatPrescriptionLine(medicineId, dose, days, dailyDoses(match[2]), match[3]);
 }
 
 function formatPrescriptionLine(medicineId: string, dose: number, days: number, times: number, food = ""): RxItem {

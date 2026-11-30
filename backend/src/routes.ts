@@ -161,7 +161,9 @@ function mapAppointmentRow(row: Record<string, unknown>) {
   };
 }
 
-function doctorSessions(db: SqliteDatabase, doctorId: string, date: string, isActive: boolean) {
+function doctorSessions(
+  db: SqliteDatabase, doctorId: string, date: string, isActive: boolean, allowAfterHoursBooking: boolean,
+) {
   const clinicNow = new Date(Date.now() + 330 * 60 * 1000).toISOString();
   const today = clinicNow.slice(0, 10);
   const count = db.prepare(
@@ -171,7 +173,8 @@ function doctorSessions(db: SqliteDatabase, doctorId: string, date: string, isAc
   );
   return sessions.map((session) => ({
     ...session,
-    available: isActive && (date > today || (date === today && clinicNow.slice(11, 16) < session.endTime)),
+    available: isActive && (date > today ||
+      (date === today && (allowAfterHoursBooking || clinicNow.slice(11, 16) < session.endTime))),
     queueBased: true,
     bookedCount: (
       count.get(doctorId, date, session.label, ...activeAppointmentStatuses) as { count: number }
@@ -179,7 +182,7 @@ function doctorSessions(db: SqliteDatabase, doctorId: string, date: string, isAc
   }));
 }
 
-function findDoctor(db: SqliteDatabase, id: string, date: string) {
+function findDoctor(db: SqliteDatabase, id: string, date: string, allowAfterHoursBooking: boolean) {
   const row = db.prepare("SELECT * FROM doctors WHERE id = ?").get(id) as
     | Record<string, unknown>
     | undefined;
@@ -190,7 +193,7 @@ function findDoctor(db: SqliteDatabase, id: string, date: string) {
     name: row.name,
     specialty: row.specialty,
     isActive,
-    availableSessions: doctorSessions(db, id, date, isActive),
+    availableSessions: doctorSessions(db, id, date, isActive, allowAfterHoursBooking),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -238,15 +241,17 @@ function appointmentSession(value: unknown): AppointmentSession {
   return session;
 }
 
-function requireDoctorAvailability(db: SqliteDatabase, doctorId: string, date: string, code: string) {
-  const doctor = findDoctor(db, doctorId, date);
+function requireDoctorAvailability(
+  db: SqliteDatabase, doctorId: string, date: string, code: string, allowAfterHoursBooking: boolean,
+) {
+  const doctor = findDoctor(db, doctorId, date, allowAfterHoursBooking);
   if (!doctor) throw new AppError("Doctor not found.", 404);
   if (!doctor.isActive || !doctor.availableSessions.some((session) => session.code === code && session.available)) {
     throw new AppError("This doctor is not accepting appointments for the requested session.", 409);
   }
 }
 
-function createRoutes(db: SqliteDatabase): Router {
+function createRoutes(db: SqliteDatabase, allowAfterHoursBooking = false): Router {
   const router = Router();
 
   router.get("/patients", (request: Request, response: Response) => {
@@ -337,7 +342,7 @@ function createRoutes(db: SqliteDatabase): Router {
       id: string;
     }[];
     response.json({
-      doctors: rows.map(({ id }) => findDoctor(db, id, date)),
+      doctors: rows.map(({ id }) => findDoctor(db, id, date, allowAfterHoursBooking)),
       date,
       sessions,
     });
@@ -345,7 +350,7 @@ function createRoutes(db: SqliteDatabase): Router {
 
   router.get("/doctors/:id", (request: Request, response: Response) => {
     const date = request.query.date === undefined ? todayInClinicTimezone() : validDate(request.query.date);
-    const doctor = findDoctor(db, routeId(request.params.id, "Doctor ID"), date);
+    const doctor = findDoctor(db, routeId(request.params.id, "Doctor ID"), date, allowAfterHoursBooking);
     if (!doctor) throw new AppError("Doctor not found.", 404);
     response.json({ doctor, date });
   });
@@ -383,7 +388,7 @@ function createRoutes(db: SqliteDatabase): Router {
     const date = validDate(body.date);
     const selectedSession = appointmentSession(body.session);
     if (!getPatient(db, patientId)) throw new AppError("Patient not found.", 404);
-    requireDoctorAvailability(db, doctorId, date, selectedSession.code);
+    requireDoctorAvailability(db, doctorId, date, selectedSession.code, allowAfterHoursBooking);
 
     const conflict = db
       .prepare(

@@ -30,6 +30,7 @@ export function seedDemoData(db: SqliteDatabase): void {
     [
       ["medicine-crocin-500", "Crocin 500", "Paracetamol", "500 mg", "Tablet", 0],
       ["medicine-calpol-500", "Calpol 500", "Paracetamol", "500 mg", "Tablet", 40],
+      ["medicine-dolo-650", "Dolo 650", "Paracetamol", "650 mg", "Tablet", 0],
       ["medicine-cetzine", "Cetzine", "Cetirizine", "10 mg", "Tablet", 80],
       ["medicine-zosert-50", "Zosert 50", "Sertraline", "50 mg", "Tablet", 30],
     ].forEach((medicine) => insertMedicine.run(...medicine));

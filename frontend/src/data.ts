@@ -19,10 +19,12 @@ export type Medicine = {
   form: string;
   qty: number;
   reorderLevel: number;
+  stockTracked?: 0 | 1;
 };
 
 export type RxItem = {
   medicineId: string;
+  unlistedMedicine?: { name: string; strength: string };
   dosage: string;
   frequency: string;
   food: string;
