@@ -199,13 +199,18 @@ function classifyNarratedVisit(details: VisitDetails, arrival: string, schedule:
 
 function parseStockRequest(command: string, medicines: Medicine[]) {
   const supply =
-    /^(?:request|restock)\s+(\d+|[a-z]+)\s+(?:(?:more|additional)\s+)?(?:units|tablets)\s+of\s+(.+)$/i.exec(
+    /^(?:order|request|restock)\s+(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[a-z]+)\s+(?:(?:more|additional)\s+)?(?:units?|tablets?)\s+of\s+(.+)$/i.exec(
       command,
     );
   if (!supply) return null;
-  const quantity = readNumber(supply[1]);
-  const medicine = exactMedicine(supply[2].trim(), medicines);
-  if (!medicine || !validStockQuantity(quantity)) return null;
+  const quantity = readNumber(supply[1].replace(/,/g, ""));
+  if (!validStockQuantity(quantity)) {
+    return { kind: "missing" as const, message: "Enter a whole stock quantity from 1 to 10,000." };
+  }
+  const { medicine, message } = pharmacyMedicine(supply[2], medicines);
+  if (!medicine) {
+    return { kind: "missing" as const, message: message ?? "Choose a medicine listed in inventory to order stock." };
+  }
   return { kind: "stock" as const, medicine, quantity };
 }
 
@@ -218,22 +223,37 @@ function exactMedicine(name: string, medicines: Medicine[]) {
   return medicines.find((entry) => entry.name.toLowerCase() === normalizedName);
 }
 
+function pharmacyMedicine(label: string, medicines: Medicine[]): MedicineMatch {
+  const exact = exactMedicine(label, medicines);
+  if (exact) return { medicine: exact };
+  return medicineByPrescriptionLabel(label.replace(/\s+(?:tablets?|units?)$/i, ""), medicines);
+}
+
 function parseMedicineSearch(command: string, medicines: Medicine[]) {
   const exact = exactMedicine(command, medicines);
   if (exact) return { kind: "search" as const, medicine: exact };
 
   const prefix = /^(?:do we (?:have|stock)|is|(?:check|find|search)(?:\s+(?:for|(?:the\s+)?(?:availability|stock)(?:\s+(?:of|for))?))?)\b\s+/i;
-  if (!prefix.test(command)) return null;
-  const label = command.replace(prefix, "").replace(/\s+(?:in stock|available)(?:\s+(?:today|now))?$/i, "").trim();
-  const { medicine, message } = medicineByPrescriptionLabel(label, medicines);
+  const quantityQuestion = /^how many\s+(.+?)\s+(?:do we have(?:\s+in stock)?|(?:are|is)\s+(?:in stock|available))(?:\s+(?:today|now))?$/i.exec(command);
+  if (!quantityQuestion && !prefix.test(command)) return null;
+  const spoken = quantityQuestion?.[1] ?? command.replace(prefix, "");
+  const label = spoken
+    .replace(/\s+(?:in stock|available|availability|stock)(?:\s+(?:today|now))?$/i, "")
+    .trim().replace(/^(?:units?|tablets?)\s+of\s+/i, "");
+  const { medicine, message } = pharmacyMedicine(label, medicines);
   if (medicine) return { kind: "search" as const, medicine };
-  if (!message) return { kind: "unrecorded" as const, name: label };
-  return { kind: "missing" as const, message };
+  if (message) return { kind: "missing" as const, message };
+  const ingredient = label.replace(/\s+(?:tablets?|units?)$/i, "");
+  const matches = medicines.filter((entry) => entry.stockTracked !== 0 &&
+    normalizeMedicineLabel(entry.salt) === normalizeMedicineLabel(ingredient));
+  if (matches.length) return { kind: "ingredient" as const, ingredient, matches };
+  return { kind: "unrecorded" as const, name: label };
 }
 
 export function parsePharmacyCommand(value: string, medicines: Medicine[]) {
   const command = cleanCommand(value);
-  const dispense = /^dispense(?:\s+(?:this\s+)?prescription(?:\s+for\s+(.+))?)?$/i.exec(command);
+  const dispense = /^dispense(?:\s+(?:this\s+)?(?:prescription|medicines?)(?:\s+for\s+(.+))?)?$/i.exec(command) ??
+    /^dispense\s+(.+?)[’']s\s+prescription$/i.exec(command);
   if (dispense) return { kind: "dispense" as const, patient: dispense[1]?.trim() };
   return parseStockRequest(command, medicines) ?? parseMedicineSearch(command, medicines);
 }

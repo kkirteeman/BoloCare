@@ -1867,7 +1867,7 @@ export default function App() {
     if (!command) {
       respond(
         "Needs clarification",
-        "For stock checks and requests, use the exact medicine name. To dispense, select a prescription or give the patient’s full name.",
+        "Try asking what’s in stock, ordering a quantity by medicine name, or dispensing the selected prescription.",
       );
       return;
     }
@@ -1880,15 +1880,25 @@ export default function App() {
       showUnrecordedStock(command.name, respond);
       return;
     }
+    if (command.kind === "ingredient") {
+      setText("");
+      setSearch(command.ingredient);
+      const names = command.matches.map(({ name, qty }) => `${name} (${qty} available)`).join(", ");
+      respond("Ready", `Stock for ${command.ingredient}: ${names}.`);
+      returnToDictation();
+      return;
+    }
     if (command.kind === "search") {
-      const { name, qty, stockTracked } = command.medicine;
+      const { name, qty, stockTracked, reorderLevel } = command.medicine;
       if (stockTracked === 0) {
         showUnrecordedStock(name, respond);
         return;
       }
       setText("");
       setSearch(name);
-      respond("Ready", name + (qty === 0 ? ": out of stock (0 units)." : ": " + qty + " units available."));
+      const detail = qty <= reorderLevel ? " (low stock)" : "";
+      const available = qty + (qty === 1 ? " unit available" : " units available");
+      respond("Ready", name + (qty === 0 ? ": out of stock (0 units)." : `: ${available}${detail}.`));
       returnToDictation();
       return;
     }
