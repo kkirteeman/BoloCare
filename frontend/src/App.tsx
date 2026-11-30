@@ -1845,13 +1845,14 @@ export default function App() {
       }
     }
 
-    const needsDirections = result.kind === "replace" && !result.item;
+    const item = result.kind === "add" || result.kind === "replace" ? result.item : undefined;
+    let message = "Draft updated. Review the fields below before saving.";
+    if (result.kind === "replace" && !item) message = "Medicine replaced. Add its directions before saving.";
+    if (item && !item.dosage) message = "Draft updated. Enter the tablet dose before saving.";
     setText("");
     setDraftDirty(true);
     appendPrescriptionNotes(result.advice, result.tests);
-    respond("Confirmation required", needsDirections
-      ? "Medicine replaced. Add its directions before saving."
-      : "Draft updated. Review the fields below before saving.");
+    respond("Confirmation required", message);
     returnToDictation();
   }
 

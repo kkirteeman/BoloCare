@@ -250,7 +250,11 @@ const advicePrefix = /^(?:advise(?:\s+the patient to)?|advice|precautions?(?:\s*
 const testsPrefix = /^(?:(?:recommended|recommend|order)\s+tests?\s*:|recommended\s+tests?\b|recommend(?:ed)?\b|order\b)\s*:?\s*/i;
 const spokenTest = /^(?:get|have)\s+[^.!?;\n]*\btests?\b/i;
 const strengthSuffix = /^(.+?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?\s*(?:mcg|mg|g|ml|iu))$/i;
-const directionsStart = /(?:\s*[,:\n]\s*|\s+)(?=(?:take\s+)?(?:\d+|[a-z]+)\s+tablets?\b)/i;
+const tabletCount = String.raw`\d+(?:\.\d+|/\d+)?|(?:one\s+)?(?:half|quarter)(?:\s+a)?|a|one|two|three|four|five|six|seven|eight|nine|ten`;
+const dailyFrequency = String.raw`once|twice|(?:one|1)\s+time|(?:two|2|three|3|four|4)\s+times`;
+const tabletDirections = String.raw`(?:(take)\s+)?(?:(${tabletCount})\s+)?tablets?[\s,]+(${dailyFrequency})\s+(?:daily|a day|per day)`;
+const directionsStart = new RegExp(String.raw`(?:\s*[,:\n]\s*|\s+)(?=${tabletDirections}\b)`, "i");
+const prescriptionRegimen = new RegExp(String.raw`^${tabletDirections}(?:[\s,]+(before|after)\s+food)?[\s,]+for\s+(\d+|[a-z]+)\s+days?$`, "i");
 
 type PrescriptionNotes = { advice?: string; tests?: string };
 type PrescriptionCommandResult = PrescriptionNotes & (
@@ -333,12 +337,22 @@ function prescriptionLabel(spoken: string) {
   return strengths.values().next().value ?? label;
 }
 
-function splitMedicineDirections(text: string) {
+function splitMedicineDirections(text: string, medicines: Medicine[]) {
   const divider = directionsStart.exec(text);
   if (!divider) return { label: text, directions: "" };
+  const [, take, count] = divider;
+  const start = divider.index + divider[0].length;
+  if (!take && count && /^\d+$/.test(count)) {
+    const endOfName = start + count.length;
+    const label = prescriptionLabel(text.slice(0, endOfName));
+    // A number in a verified catalogue name can precede "tablet" without giving a dose.
+    if (label && medicineByPrescriptionLabel(label, medicines).medicine) {
+      return { label, directions: text.slice(endOfName).trim() };
+    }
+  }
   return {
     label: text.slice(0, divider.index).trim(),
-    directions: text.slice(divider.index + divider[0].length).trim(),
+    directions: text.slice(start).trim(),
   };
 }
 
@@ -372,8 +386,8 @@ function draftMedicine(
   text: string, medicines: Medicine[], allowMedicineOnly: boolean,
 ): { target: MedicineReference; item?: RxItem; notes: PrescriptionNotes; message?: never } |
    { target?: never; item?: never; notes?: never; message: string } {
-  const { label: spokenLabel, directions } = splitMedicineDirections(text);
-  const label = prescriptionLabel(spokenLabel);
+  const { label: spokenLabel, directions } = splitMedicineDirections(text, medicines);
+  const label = prescriptionLabel(spokenLabel)?.replace(/\s+tablets?$/i, "");
   if (!label) return { message: "Dictate one medicine and its directions at a time." };
   const match = medicineByPrescriptionLabel(label, medicines);
   const target = prescriptionMedicineTarget(match);
@@ -440,14 +454,8 @@ export function parsePrescriptionCommand(value: string, medicines: Medicine[], d
   return { kind: "add", item: parsed.item, ...parsed.notes };
 }
 
-function prescriptionRegimen(directions: string) {
-  return /^(?:take\s+)?(\d+|[a-z]+)\s+tablets?[\s,]+(once|twice|(?:one|1)\s+time|(?:two|2|three|3|four|4)\s+times)\s+(?:daily|a day|per day)(?:[\s,]+(before|after)\s+food)?[\s,]+for\s+(\d+|[a-z]+)\s+days?$/i.exec(
-    directions.trim().toLowerCase(),
-  );
-}
-
 function withinRange(value: number, minimum: number, maximum: number) {
-  return value >= minimum && value <= maximum;
+  return Number.isInteger(value) && value >= minimum && value <= maximum;
 }
 
 function dailyDoses(frequency: string) {
@@ -459,19 +467,20 @@ function dailyDoses(frequency: string) {
 const foodInstructions: Record<string, string> = { after: "After food", before: "Before food" };
 
 function prescribedMedicine(regimenText: string, medicineId: string): RxItem | null {
-  const match = prescriptionRegimen(regimenText);
+  const match = prescriptionRegimen.exec(regimenText.trim().toLowerCase());
   if (!match) return null;
-  const dose = readNumber(match[1]);
-  const days = readNumber(match[4]);
-  if (!withinRange(dose, 1, 9) || !withinRange(days, 1, 90)) return null;
+  const [, , count, frequency, food, duration] = match;
+  const dose = count === "a" ? 1 : readNumber(count);
+  const days = readNumber(duration);
+  if ((count && !withinRange(dose, 1, 9)) || !withinRange(days, 1, 90)) return null;
 
-  return formatPrescriptionLine(medicineId, dose, days, dailyDoses(match[2]), match[3]);
+  return formatPrescriptionLine(medicineId, dose, days, dailyDoses(frequency), food);
 }
 
 function formatPrescriptionLine(medicineId: string, dose: number, days: number, times: number, food = ""): RxItem {
   return {
     medicineId,
-    dosage: dose + (dose === 1 ? " tablet" : " tablets"),
+    dosage: dose ? dose + (dose === 1 ? " tablet" : " tablets") : "",
     frequency: frequencies[times - 1],
     food: foodInstructions[food] ?? "",
     duration: days + (days === 1 ? " day" : " days"),
